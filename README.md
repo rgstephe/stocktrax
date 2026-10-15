@@ -30,6 +30,11 @@ Ultra Pest Control.
 - **Date-range reports.** Pick a week, a month, or any custom range, see a
   summary (received / taken / returned, by item and by tech), and download a
   CSV for your records.
+- **Track by count or by weight.** Most items are counted (each, box, bottle),
+  but bulk products like bait or granules can be tracked by weight in lb, oz,
+  kg or g. Receive a 16 lb pail as "1 pail" (or by weight); techs weigh what
+  they take on the stock-room scale and type it in at the kiosk (2.5 lb).
+  Low-stock alerts, reports and the audit log all use the weight.
 - **Stock locations.** Define your own rooms/areas (warehouse, chemical room,
   tool room…) and assign one to each item, so techs can see where to grab it.
 - **Edit, adjust & retire items.** Edit any item's details, correct the on-hand

@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Allokis · Sign in</title>
-  <link rel="icon" href="/img/favicon.svg?v=0.7.0" type="image/svg+xml" />
-  <link rel="stylesheet" href="/css/style.css?v=0.7.0" />
+  <link rel="icon" href="/img/favicon.svg?v=0.8.0" type="image/svg+xml" />
+  <link rel="stylesheet" href="/css/style.css?v=0.8.0" />
   <style>
     .auth-wrap { max-width: 400px; margin: 0 auto; padding: 72px 24px; }
     .auth-brand { text-align: center; margin-bottom: 28px; }
@@ -24,8 +24,8 @@
     </div>
     <div class="card">
       <div class="auth-err" id="err"></div>
-      <div class="field"><label>Name</label><input id="name" autocomplete="username" placeholder="Admin" /></div>
-      <div class="field"><label>Password</label><input id="password" type="password" autocomplete="current-password" /></div>
+      <div class="field"><label for="name">Username</label><input id="name" autocomplete="username" autofocus /></div>
+      <div class="field"><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" /></div>
       <button class="btn btn-primary" id="signin" style="width:100%;">Sign in</button>
       <div class="auth-links"><a href="/recover.html">Forgot password?</a></div>
     </div>
@@ -33,8 +33,8 @@
     <p class="powered">Powered by Allokis</p>
   </div>
 
-  <script src="/js/api.js?v=0.7.0"></script>
-  <script src="/js/branding.js?v=0.7.0"></script>
+  <script src="/js/api.js?v=0.8.0"></script>
+  <script src="/js/branding.js?v=0.8.0"></script>
   <script>
     const err = document.getElementById('err');
     function showErr(m) { err.textContent = m; err.style.display = 'block'; }
@@ -50,6 +50,7 @@
     }
     document.getElementById('signin').addEventListener('click', signin);
     document.getElementById('password').addEventListener('keydown', (e) => { if (e.key === 'Enter') signin(); });
+    document.getElementById('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') document.getElementById('password').focus(); });
     // If already signed in, skip straight to the console.
     fetch('/api/me').then((r) => { if (r.ok) location.href = '/admin.html'; }).catch(() => {});
   </script>

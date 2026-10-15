@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Allokis · Stock Room Kiosk</title>
-  <link rel="icon" href="/img/favicon.svg?v=0.7.0" type="image/svg+xml" />
-  <link rel="stylesheet" href="/css/style.css?v=0.7.0" />
+  <link rel="icon" href="/img/favicon.svg?v=0.8.0" type="image/svg+xml" />
+  <link rel="stylesheet" href="/css/style.css?v=0.8.0" />
 </head>
 <body class="kiosk">
   <div class="kiosk-wrap">
@@ -57,14 +57,34 @@
     </section>
   </div>
 
+  <!-- WEIGH: shown when a tech scans an item tracked by weight -->
+  <div class="weigh-backdrop" id="weighBox" hidden>
+    <div class="weigh-card" role="dialog" aria-modal="true" aria-labelledby="weighQ">
+      <img class="weigh-img" id="weighImg" alt="" hidden />
+      <div class="weigh-item" id="weighItem"></div>
+      <div class="weigh-q" id="weighQ">How much are you taking?</div>
+      <div class="weigh-hint">Weigh it on the scale, then type the amount.</div>
+      <div class="weigh-input-row">
+        <input id="weighInput" inputmode="decimal" autocomplete="off" aria-label="Weight" />
+        <span class="u" id="weighUnit">lb</span>
+      </div>
+      <div class="weigh-onhand" id="weighOnHand"></div>
+      <div class="weigh-err" id="weighErr"></div>
+      <div class="weigh-actions">
+        <button class="btn btn-ghost" id="weighCancel">Cancel</button>
+        <button class="btn btn-go" id="weighOk">Record</button>
+      </div>
+    </div>
+  </div>
+
   <!-- hidden input captures scanner keystrokes anywhere on the page -->
   <input id="scanBuffer" class="hidden-input" autocomplete="off" />
   <div class="toast" id="toast"></div>
 
-  <script src="/js/api.js?v=0.7.0"></script>
-  <script src="/js/branding.js?v=0.7.0"></script>
-  <script src="/js/theme.js?v=0.7.0"></script>
-  <script src="/js/scanner.js?v=0.7.0"></script>
-  <script src="/js/kiosk.js?v=0.7.0"></script>
+  <script src="/js/api.js?v=0.8.0"></script>
+  <script src="/js/branding.js?v=0.8.0"></script>
+  <script src="/js/theme.js?v=0.8.0"></script>
+  <script src="/js/scanner.js?v=0.8.0"></script>
+  <script src="/js/kiosk.js?v=0.8.0"></script>
 </body>
 </html>

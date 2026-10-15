@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Allokis · Reset password</title>
-  <link rel="icon" href="/img/favicon.svg?v=0.7.0" type="image/svg+xml" />
-  <link rel="stylesheet" href="/css/style.css?v=0.7.0" />
+  <link rel="icon" href="/img/favicon.svg?v=0.8.0" type="image/svg+xml" />
+  <link rel="stylesheet" href="/css/style.css?v=0.8.0" />
   <style>
     .auth-wrap { max-width: 420px; margin: 0 auto; padding: 72px 24px; }
     .auth-brand { text-align: center; margin-bottom: 28px; }
@@ -27,7 +27,7 @@
     <div class="card" id="formCard">
       <div class="auth-err" id="err"></div>
       <p style="margin-top:0; color:var(--muted); font-size:13px;">Enter the recovery code you saved when you set up your account, then choose a new password.</p>
-      <div class="field"><label>Name</label><input id="name" placeholder="Admin" /></div>
+      <div class="field"><label for="name">Username</label><input id="name" autocomplete="username" /></div>
       <div class="field mono"><label>Recovery code</label><input id="code" placeholder="XXXX-XXXX-XXXX" /></div>
       <div class="field"><label>New password</label><input id="newpw" type="password" placeholder="At least 8 characters" /></div>
       <button class="btn btn-primary" id="reset" style="width:100%;">Reset password</button>
@@ -45,8 +45,8 @@
     <div class="auth-links"><a href="/login.html">← Back to sign in</a></div>
   </div>
 
-  <script src="/js/api.js?v=0.7.0"></script>
-  <script src="/js/branding.js?v=0.7.0"></script>
+  <script src="/js/api.js?v=0.8.0"></script>
+  <script src="/js/branding.js?v=0.8.0"></script>
   <script>
     const err = document.getElementById('err');
     function showErr(m) { err.textContent = m; err.style.display = 'block'; }

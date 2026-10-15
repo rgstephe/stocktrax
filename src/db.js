@@ -59,6 +59,10 @@ function ensureColumn(table, column, decl) {
 ensureColumn('users', 'password_hash', 'TEXT');
 ensureColumn('users', 'recovery_hash', 'TEXT');
 ensureColumn('items', 'location_id', 'INTEGER'); // stock room/area; locations table added via schema.sql
+// v0.8.0: items can be tracked by weight (lb, oz, kg, g) instead of by count.
+ensureColumn('items', 'track_by', "TEXT NOT NULL DEFAULT 'count'");
+ensureColumn('items', 'weight_unit', 'TEXT');
+ensureColumn('items', 'pack_size', 'REAL');
 db.exec(`CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL,
@@ -182,6 +186,10 @@ if (needLocRebuild || needTxRebuild) {
   db.pragma('foreign_keys = ON');
   console.log('[migrate] Upgraded database for multi-office support.');
 }
+
+// v0.8.0: each movement remembers the weight unit it was recorded in (NULL for
+// counted items), so history stays readable if an item later switches.
+ensureColumn('transactions', 'unit_label', 'TEXT');
 
 // Indexes that reference columns added above (so they come after migration).
 db.exec(`

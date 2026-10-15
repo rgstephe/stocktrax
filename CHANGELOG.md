@@ -2,6 +2,42 @@
 
 All notable changes to Allokis (formerly StockTrax), newest first.
 
+## 0.8.0: Track items by weight
+- **New: track an item by weight instead of by count.** Each item can now be
+  tracked by **Count** (whole units, as before) or by **Weight** in pounds,
+  ounces, kilograms or grams, to the hundredth (2.5 lb). Built for bulk stock
+  like rodenticide soft bait sold in 16 lb pails.
+  - **Receiving:** pick "Track this item by: Weight", the weight unit, and an
+    optional **weight per package** (16 lb per pail). Then receive "3 pails"
+    and Allokis records 48 lb, or switch the box to lb and type a weight.
+  - **Kiosk:** when a tech scans a weighed item, a box asks "How many lb are
+    you taking?" They weigh it on the scale, type the amount and press Enter.
+    Returns work the same way. Taking more than is on hand is blocked. If the
+    barcode scanner fires while the box is open, Allokis treats it as a new
+    scan rather than recording a huge weight.
+  - **Items tab:** on hand shows as "37.5 lb (about 2.3 pail)". Adjust and
+    Transfer accept decimal weights; low-stock alerts are set in the weight
+    unit.
+  - **Switching an existing item** (Items > Edit > Track by): with a weight per
+    package entered, Allokis can convert the stock on hand and the low-stock
+    alert for you (2 pails becomes 32 lb) and logs the change as an
+    adjustment at each office. Changing a weighed item's unit (lb to oz)
+    converts the amounts too.
+  - **Reports, log and exports:** every movement records the unit it was made
+    in. Reports show weights separately from counted units ("Weight taken:
+    12.5 lb"), the activity log shows "-2.5 lb", and the report CSV has a new
+    Unit column. The inventory CSV adds Tracked by, Package and Weight per
+    package columns.
+  - The dashboard's unit total now counts counted items only (it no longer adds
+    pounds to boxes) and is labeled "Counted units on hand".
+- **Sign-in screen:** the first field is now labeled **Username** and no
+  longer shows a grey "Admin" placeholder that looked like it was already
+  filled in. Same fix on the password recovery page. Placeholder hints across
+  the app are lighter so they never read as real values.
+- **Automatic upgrade:** new columns are added on first start; every existing
+  item stays tracked by count. Nothing to do by hand, and
+  `docker-compose.yml` is unchanged.
+
 ## 0.7.0: Allokis
 - **Renamed to Allokis.** New name, tagline ("Everything accounted for."), logo
   and colors across the admin console, kiosk, sign-in, landing page and browser

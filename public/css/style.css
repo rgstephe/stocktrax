@@ -333,3 +333,57 @@ body:not(.multi) .office-only { display: none !important; }
 .pill.main { background: var(--ink); color: #fff; }
 .office-addr { color: var(--muted); font-size: 12px; }
 .kiosk-office { font-size: 12px; font-weight: 700; color: var(--k-muted); text-transform: uppercase; letter-spacing: .06em; }
+
+/* ---- weight tracking (v0.8.0) -------------------------------------------
+   Items can be tracked by weight (lb, oz, kg, g) instead of by count. */
+.weigh-only { display: none; }
+.tracking-weight .weigh-only { display: block; }
+.qty-in { display: flex; gap: 8px; }
+.qty-in input { flex: 1; min-width: 0; }
+.qty-in select {
+  width: auto; flex: none; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+  font-size: 15px; font-family: var(--sans); background: #fff;
+}
+.calc { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; font-family: var(--mono); min-height: 1em; }
+.field-hint { color: var(--muted); font-size: 12px; margin: -6px 0 14px; }
+.convert-box {
+  background: var(--signal-bg); border: 1px solid var(--signal); border-radius: 8px;
+  padding: 10px 12px; margin: -4px 0 14px;
+}
+.convert-box .check-row { font-size: 13px; color: #5c3e0b; }
+.convert-box input:disabled + span { opacity: .85; }
+.grid.stats-weight { margin-top: 16px; margin-bottom: 20px; }
+.stats-weight .stat .n { font-size: 24px; }
+
+/* placeholders read as hints, never as filled-in values */
+.field input::placeholder { color: var(--muted); opacity: .45; }
+
+/* kiosk: weight entry for weighed items */
+.weigh-backdrop {
+  position: fixed; inset: 0; background: rgba(8,14,20,.72); z-index: 60;
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+}
+.weigh-backdrop[hidden] { display: none; }
+.weigh-card {
+  background: var(--k-panel); color: var(--k-text); border: 1px solid var(--k-line-2);
+  border-radius: 16px; padding: 28px 24px; width: 100%; max-width: 460px; text-align: center;
+  box-shadow: 0 20px 60px rgba(0,0,0,.45);
+}
+.weigh-img { width: 84px; height: 84px; object-fit: cover; border-radius: 10px; margin: 0 auto 12px; display: block; background: var(--k-field); }
+.weigh-img[hidden] { display: none; }
+.weigh-item { font-size: 20px; font-weight: 800; letter-spacing: -.01em; margin-bottom: 8px; }
+.weigh-q { font-size: 18px; font-weight: 600; }
+.weigh-hint { color: var(--k-muted); font-size: 14px; margin: 4px 0 18px; }
+.weigh-input-row { display: flex; align-items: center; justify-content: center; gap: 12px; }
+.weigh-input-row input {
+  width: 200px; font-family: var(--mono); font-size: 40px; font-weight: 700; text-align: right;
+  padding: 10px 14px; border-radius: 12px; border: 2px solid var(--k-line-2);
+  background: var(--k-field); color: var(--k-text);
+}
+.weigh-input-row input:focus { outline: none; border-color: #2f9e96; box-shadow: 0 0 0 4px rgba(47,158,150,.25); }
+.weigh-input-row .u { font-family: var(--mono); font-size: 28px; font-weight: 700; color: var(--k-muted); }
+.weigh-onhand { color: var(--k-muted); font-size: 14px; margin-top: 14px; font-family: var(--mono); }
+.weigh-err { color: var(--k-take-amt); font-size: 14px; font-weight: 700; min-height: 20px; margin-top: 8px; }
+.weigh-actions { display: flex; gap: 12px; justify-content: center; margin-top: 14px; }
+.weigh-actions .btn { min-width: 140px; font-size: 17px; padding: 12px 18px; }
+body.kiosk .weigh-actions .btn-ghost { color: var(--k-text); border-color: var(--k-line-2); }

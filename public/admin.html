@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Allokis · Admin Console</title>
-  <link rel="icon" href="/img/favicon.svg?v=0.7.0" type="image/svg+xml" />
-  <link rel="stylesheet" href="/css/style.css?v=0.7.0" />
+  <link rel="icon" href="/img/favicon.svg?v=0.8.0" type="image/svg+xml" />
+  <link rel="stylesheet" href="/css/style.css?v=0.8.0" />
 </head>
 <body>
   <header class="admin-top">
@@ -69,12 +69,35 @@
           </div>
           <div class="row">
             <div class="field"><label>Category</label><select id="rcvCategory"></select></div>
-            <div class="field"><label>Unit</label><select id="rcvUnit"></select></div>
+            <div class="field"><label id="rcvUnitLabel">Unit</label><select id="rcvUnit"></select></div>
             <div class="field"><label>Location</label><select id="rcvLocation"></select></div>
           </div>
           <div class="row">
-            <div class="field mono"><label>Quantity received</label><input id="rcvQty" type="number" min="1" value="1" /></div>
-            <div class="field mono"><label>Low-stock alert at</label><input id="rcvThreshold" type="number" min="0" value="0" /></div>
+            <div class="field"><label for="rcvTrack">Track this item by</label>
+              <select id="rcvTrack">
+                <option value="count">Count (each, box, bottle…)</option>
+                <option value="weight">Weight (lb, oz, kg, g)</option>
+              </select>
+            </div>
+            <div class="field weigh-only"><label for="rcvWeightUnit">Weight unit</label>
+              <select id="rcvWeightUnit">
+                <option value="lb">Pounds (lb)</option>
+                <option value="oz">Ounces (oz)</option>
+                <option value="kg">Kilograms (kg)</option>
+                <option value="g">Grams (g)</option>
+              </select>
+            </div>
+            <div class="field mono weigh-only"><label for="rcvPackSize" id="rcvPackLabel">Weight per package</label>
+              <input id="rcvPackSize" type="number" min="0" step="0.01" placeholder="e.g. 16" />
+            </div>
+          </div>
+          <p class="field-hint" id="rcvTrackHint" style="display:none;"></p>
+          <div class="row">
+            <div class="field mono"><label for="rcvQty" id="rcvQtyLabel">Quantity received</label>
+              <div class="qty-in"><input id="rcvQty" type="number" min="1" value="1" /><select id="rcvQtyIn" style="display:none;"></select></div>
+              <small class="calc" id="rcvQtyCalc"></small>
+            </div>
+            <div class="field mono"><label for="rcvThreshold" id="rcvThresholdLabel">Low-stock alert at</label><input id="rcvThreshold" type="number" min="0" value="0" /></div>
           </div>
           <div class="field"><label>Image URL (optional)</label><input id="rcvImage" placeholder="https://…" /></div>
           <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
@@ -326,10 +349,10 @@
 
   <div class="toast" id="toast"></div>
 
-  <script src="/js/api.js?v=0.7.0"></script>
-  <script src="/js/branding.js?v=0.7.0"></script>
-  <script src="/js/code39.js?v=0.7.0"></script>
-  <script src="/js/print.js?v=0.7.0"></script>
-  <script src="/js/admin.js?v=0.7.0"></script>
+  <script src="/js/api.js?v=0.8.0"></script>
+  <script src="/js/branding.js?v=0.8.0"></script>
+  <script src="/js/code39.js?v=0.8.0"></script>
+  <script src="/js/print.js?v=0.8.0"></script>
+  <script src="/js/admin.js?v=0.8.0"></script>
 </body>
 </html>

@@ -131,7 +131,7 @@ function ensureStock(itemId, officeId) {
 }
 function syncItemTotal(itemId) {
   db.prepare(
-    `UPDATE items SET quantity = (SELECT COALESCE(SUM(quantity),0) FROM item_stock WHERE item_id = ?),
+    `UPDATE items SET quantity = (SELECT ROUND(COALESCE(SUM(quantity),0), 2) FROM item_stock WHERE item_id = ?),
      updated_at = datetime('now') WHERE id = ?`
   ).run(itemId, itemId);
 }
@@ -139,20 +139,79 @@ function syncItemTotal(itemId) {
 // Directions: how each transaction type changes on-hand quantity.
 const DIRECTION = { receive: +1, return: +1, checkout: -1, adjustment: +1, transfer_out: -1, transfer_in: +1 };
 
+// ---- counted vs weighed items ----------------------------------------------
+// Most items are counted in whole numbers (each, box, bottle...). Items with
+// track_by = 'weight' are stored in their weight unit (lb, oz, kg, g) to the
+// hundredth, e.g. a 16 lb pail of bait is received as 16 and checked out as
+// whatever the tech weighs on the scale (2.5, 0.75...). Every amount is rounded
+// to 2 decimals on write so totals never drift.
+const WEIGHT_UNITS = ['lb', 'oz', 'kg', 'g'];
+const MAX_AMOUNT = 1e7;
+function round2(n) { return Math.round((Number(n) + Number.EPSILON) * 100) / 100; }
+function isWeighed(item) { return !!item && item.track_by === 'weight'; }
+function unitLabelFor(item) { return isWeighed(item) ? (item.weight_unit || 'lb') : null; }
+function fmtAmount(item, n) {
+  const u = unitLabelFor(item);
+  return u ? `${round2(n)} ${u}` : String(n);
+}
+// Validate an amount for this item: whole numbers for counted items, up to two
+// decimals for weighed items. Returns the cleaned number or throws.
+function cleanAmount(item, raw, allowZero) {
+  const n = Number(raw);
+  if (raw === '' || raw == null || !Number.isFinite(n) || n < 0 || (!allowZero && n === 0)) {
+    throw new Error(allowZero ? 'Enter an amount of 0 or more' : 'Enter an amount greater than 0');
+  }
+  if (n > MAX_AMOUNT) throw new Error('That amount is too large');
+  if (isWeighed(item)) {
+    const r = round2(n);
+    if (!allowZero && r <= 0) throw new Error(`Enter at least 0.01 ${unitLabelFor(item)}`);
+    return r;
+  }
+  if (!Number.isInteger(n)) throw new Error(`${item.name} is counted in whole numbers`);
+  return n;
+}
+// Track-by settings from a request body (only the keys that were sent).
+function cleanTracking(b) {
+  const out = {};
+  if ('track_by' in b) {
+    if (!['count', 'weight'].includes(b.track_by)) throw new Error('Track by must be count or weight');
+    out.track_by = b.track_by;
+  }
+  if ('weight_unit' in b) {
+    if (b.weight_unit && !WEIGHT_UNITS.includes(b.weight_unit)) throw new Error('Unknown weight unit');
+    out.weight_unit = b.weight_unit || null;
+  }
+  if ('pack_size' in b) {
+    if (b.pack_size == null || b.pack_size === '') out.pack_size = null;
+    else {
+      const n = Number(b.pack_size);
+      if (!Number.isFinite(n) || n <= 0 || n > MAX_AMOUNT) throw new Error('Weight per package must be more than 0');
+      out.pack_size = round2(n);
+    }
+  }
+  return out;
+}
+
 const applyMovement = db.transaction((itemId, userId, type, quantity, note, officeId) => {
   const item = db.prepare('SELECT * FROM items WHERE id = ?').get(itemId);
   if (!item) throw new Error('Item not found');
+  const qty = cleanAmount(item, quantity);
   const office = officeId || mainOfficeId();
   ensureStock(itemId, office);
   const stock = db.prepare('SELECT quantity FROM item_stock WHERE item_id = ? AND office_id = ?').get(itemId, office);
-  const newQty = stock.quantity + DIRECTION[type] * quantity;
-  if (newQty < 0) throw new Error('Not enough stock on hand');
+  const newQty = round2(stock.quantity + DIRECTION[type] * qty);
+  if (newQty < 0) {
+    throw new Error(`Not enough stock on hand (${fmtAmount(item, stock.quantity)} left)`);
+  }
   db.prepare('UPDATE item_stock SET quantity = ? WHERE item_id = ? AND office_id = ?').run(newQty, itemId, office);
   syncItemTotal(itemId);
   const info = db
-    .prepare('INSERT INTO transactions (item_id, user_id, office_id, type, quantity, note) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(itemId, userId, office, type, quantity, note || null);
-  return { transaction_id: Number(info.lastInsertRowid), quantity: newQty, office_id: office };
+    .prepare('INSERT INTO transactions (item_id, user_id, office_id, type, quantity, note, unit_label) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(itemId, userId, office, type, qty, note || null, unitLabelFor(item));
+  return {
+    transaction_id: Number(info.lastInsertRowid), quantity: newQty, amount: qty,
+    unit_label: unitLabelFor(item), office_id: office,
+  };
 });
 
 function itemWithLabels(row) {
@@ -383,7 +442,7 @@ app.post('/api/login', (req, res) => {
     .prepare("SELECT * FROM users WHERE name = ? AND role = 'admin' AND active = 1")
     .get((name || '').trim());
   if (!user || !verifyPassword(password || '', user.password_hash)) {
-    return res.status(401).json({ error: 'Invalid name or password' });
+    return res.status(401).json({ error: 'Invalid username or password' });
   }
   clearAttempts(req.ip);
   const token = randomToken();
@@ -421,7 +480,7 @@ app.post('/api/recover', (req, res) => {
     .get((name || '').trim());
   const codeUpper = String(code || '').trim().toUpperCase();
   if (!user || !user.recovery_hash || !verifyPassword(codeUpper, user.recovery_hash)) {
-    return res.status(401).json({ error: 'Name or recovery code is incorrect.' });
+    return res.status(401).json({ error: 'Username or recovery code is incorrect.' });
   }
   clearAttempts(req.ip);
   const newCode = generateRecoveryCode();
@@ -517,11 +576,20 @@ app.get('/api/items/next-barcode', (req, res) => {
 app.post('/api/items', (req, res) => {
   const b = req.body || {};
   if (!b.name) return res.status(400).json({ error: 'Name is required' });
+  let t;
+  try { t = cleanTracking(b); } catch (e) { return res.status(400).json({ error: e.message }); }
+  const track_by = t.track_by || 'count';
+  const weighed = track_by === 'weight';
+  const tidy = (v) => (weighed ? round2(Number(v) || 0) : Math.round(Number(v) || 0));
+  const startQty = Math.max(0, tidy(b.quantity));
+  const startLow = Math.max(0, tidy(b.low_stock_threshold));
   try {
     const info = db
       .prepare(
-        `INSERT INTO items (barcode, name, brand, category_id, unit_id, location_id, image_url, quantity, low_stock_threshold, notes)
-         VALUES (@barcode, @name, @brand, @category_id, @unit_id, @location_id, @image_url, @quantity, @low_stock_threshold, @notes)`
+        `INSERT INTO items (barcode, name, brand, category_id, unit_id, location_id, image_url, quantity, low_stock_threshold, notes,
+                            track_by, weight_unit, pack_size)
+         VALUES (@barcode, @name, @brand, @category_id, @unit_id, @location_id, @image_url, @quantity, @low_stock_threshold, @notes,
+                 @track_by, @weight_unit, @pack_size)`
       )
       .run({
         barcode: b.barcode || null,
@@ -531,15 +599,18 @@ app.post('/api/items', (req, res) => {
         unit_id: b.unit_id || null,
         location_id: b.location_id || null,
         image_url: b.image_url || null,
-        quantity: Number(b.quantity) || 0,
-        low_stock_threshold: Number(b.low_stock_threshold) || 0,
+        quantity: startQty,
+        low_stock_threshold: startLow,
         notes: b.notes || null,
+        track_by,
+        weight_unit: weighed ? (t.weight_unit || 'lb') : null,
+        pack_size: weighed ? (t.pack_size || null) : null,
       });
     const itemId = Number(info.lastInsertRowid);
     const office = officeFor(req, true);
     db.prepare(
       'INSERT OR REPLACE INTO item_stock (item_id, office_id, quantity, low_stock_threshold, location_id) VALUES (?, ?, ?, ?, ?)'
-    ).run(itemId, office, Number(b.quantity) || 0, Number(b.low_stock_threshold) || 0, b.location_id || null);
+    ).run(itemId, office, startQty, startLow, b.location_id || null);
     const row = db.prepare('SELECT * FROM items WHERE id = ?').get(itemId);
     res.status(201).json(itemWithLabels(row));
   } catch (err) {
@@ -550,12 +621,87 @@ app.post('/api/items', (req, res) => {
 // Low-stock level and stock room are per office. In single-office mode (or
 // when the admin is viewing one office) they're written to that office's stock
 // row; the item-level copy is the default used when a new office is added.
-const updateItem = db.transaction((id, b, office) => {
+// Switching an item between counted and weighed. With convert_stock, every
+// office's on-hand amount and low-stock level is converted using the weight
+// per package (2 pails x 16 lb = 32 lb), and an adjustment is logged per
+// office so the change shows in the activity log.
+function switchTracking(before, after, convert, userId) {
+  const toWeight = after.track_by === 'weight';
+  const pack = after.pack_size;
+  if (convert && !pack) throw new Error('Enter the weight per package to convert the stock on hand');
+  const pkgName = (db.prepare('SELECT name FROM units WHERE id = ?').get(after.unit_id) || {}).name || 'package';
+  const conv = (n) => {
+    if (!convert) return toWeight ? round2(n) : Math.round(n);
+    return toWeight ? round2(n * pack) : Math.round(n / pack);
+  };
+  const rows = db.prepare('SELECT office_id, quantity, low_stock_threshold FROM item_stock WHERE item_id = ?').all(before.id);
+  const upd = db.prepare('UPDATE item_stock SET quantity = ?, low_stock_threshold = ? WHERE item_id = ? AND office_id = ?');
+  const log = db.prepare(
+    "INSERT INTO transactions (item_id, user_id, office_id, type, quantity, note, unit_label) VALUES (?, ?, ?, 'adjustment', ?, ?, ?)"
+  );
+  const wu = after.weight_unit || 'lb';
+  for (const r of rows) {
+    const q = conv(r.quantity);
+    upd.run(q, conv(r.low_stock_threshold), before.id, r.office_id);
+    if (r.quantity === 0 && q === 0) continue;
+    const was = toWeight ? `${r.quantity} ${pkgName}` : `${r.quantity} ${before.weight_unit || 'lb'}`;
+    const now = toWeight ? `${q} ${wu}` : `${q} ${pkgName}`;
+    const how = toWeight ? 'Switched to tracking by weight' : 'Switched to tracking by count';
+    log.run(before.id, userId || null, r.office_id, q, `${how}: ${was} = ${now}.`, toWeight ? wu : null);
+  }
+  db.prepare('UPDATE items SET low_stock_threshold = ? WHERE id = ?').run(conv(before.low_stock_threshold), before.id);
+  syncItemTotal(before.id);
+}
+
+// Changing a weighed item's unit (lb to oz, say) converts what's on hand so
+// the physical amount stays the same, and logs it per office.
+const GRAMS = { lb: 453.59237, oz: 28.349523125, kg: 1000, g: 1 };
+function changeWeightUnit(before, after, packSent, userId) {
+  const from = before.weight_unit || 'lb';
+  const to = after.weight_unit || 'lb';
+  const f = GRAMS[from] / GRAMS[to];
+  const rows = db.prepare('SELECT office_id, quantity, low_stock_threshold FROM item_stock WHERE item_id = ?').all(before.id);
+  const upd = db.prepare('UPDATE item_stock SET quantity = ?, low_stock_threshold = ? WHERE item_id = ? AND office_id = ?');
+  const log = db.prepare(
+    "INSERT INTO transactions (item_id, user_id, office_id, type, quantity, note, unit_label) VALUES (?, ?, ?, 'adjustment', ?, ?, ?)"
+  );
+  for (const r of rows) {
+    const q = round2(r.quantity * f);
+    upd.run(q, round2(r.low_stock_threshold * f), before.id, r.office_id);
+    if (r.quantity === 0) continue;
+    log.run(before.id, userId || null, r.office_id, q, `Weight unit changed: ${r.quantity} ${from} = ${q} ${to}.`, to);
+  }
+  db.prepare('UPDATE items SET low_stock_threshold = ? WHERE id = ?').run(round2(before.low_stock_threshold * f), before.id);
+  // Package weight converts too, unless a new one was sent with this change.
+  if (!packSent && before.pack_size) {
+    db.prepare('UPDATE items SET pack_size = ? WHERE id = ?').run(round2(before.pack_size * f), before.id);
+  }
+  syncItemTotal(before.id);
+}
+
+const updateItem = db.transaction((id, b, office, tracking, userId) => {
   const fields = ['barcode', 'name', 'brand', 'category_id', 'unit_id', 'image_url', 'notes', 'active'];
   const perOffice = ['low_stock_threshold', 'location_id'];
+  const before = db.prepare('SELECT * FROM items WHERE id = ?').get(id);
+  tracking = tracking || {};
+  const after = { ...before, ...tracking };
+  if ('unit_id' in b) after.unit_id = b.unit_id;
+  if (after.track_by === 'weight' && !after.weight_unit) { after.weight_unit = 'lb'; tracking.weight_unit = 'lb'; }
+  // Thresholds follow the item's (new) tracking: hundredths for weight, whole for count.
+  if ('low_stock_threshold' in b) {
+    const n = Math.max(0, Number(b.low_stock_threshold) || 0);
+    b = { ...b, low_stock_threshold: after.track_by === 'weight' ? round2(n) : Math.round(n) };
+  }
+  if (after.track_by !== before.track_by) switchTracking(before, after, !!b.convert_stock, userId);
+  else if (after.track_by === 'weight' && (after.weight_unit || 'lb') !== (before.weight_unit || 'lb')) {
+    const packSent = 'pack_size' in tracking && tracking.pack_size !== before.pack_size;
+    changeWeightUnit(before, after, packSent, userId);
+    if (!packSent) delete tracking.pack_size; // keep the converted package weight
+  }
   const sets = [];
   const params = { id };
   for (const f of fields) if (f in b) { sets.push(`${f} = @${f}`); params[f] = b[f]; }
+  for (const [k, v] of Object.entries(tracking)) { sets.push(`${k} = @${k}`); params[k] = v; }
   if (!office || !multiOffice()) {
     // item-level default (and legacy column): only from single-office / all view
     for (const f of perOffice) if (f in b) { sets.push(`${f} = @${f}`); params[f] = b[f]; }
@@ -578,10 +724,12 @@ app.patch('/api/items/:id', (req, res) => {
   if (!db.prepare('SELECT 1 FROM items WHERE id = ?').get(req.params.id)) {
     return res.status(404).json({ error: 'Item not found' });
   }
+  let tracking;
+  try { tracking = cleanTracking(b); } catch (e) { return res.status(400).json({ error: e.message }); }
   // per-office fields go to the chosen office (main in single-office mode)
   const office = officeFor(req, false) || (multiOffice() ? null : mainOfficeId());
   try {
-    if (!updateItem(Number(req.params.id), b, office)) return res.status(400).json({ error: 'Nothing to update' });
+    if (!updateItem(Number(req.params.id), b, office, tracking, req.user.id)) return res.status(400).json({ error: 'Nothing to update' });
     const row = db.prepare('SELECT * FROM items WHERE id = ?').get(req.params.id);
     res.json(itemWithLabels(row));
   } catch (err) {
@@ -594,24 +742,24 @@ app.patch('/api/items/:id', (req, res) => {
 const applyAdjustment = db.transaction((itemId, userId, newCount, note, officeId) => {
   const item = db.prepare('SELECT * FROM items WHERE id = ?').get(itemId);
   if (!item) throw new Error('Item not found');
+  newCount = cleanAmount(item, newCount, true);
   const office = officeId || mainOfficeId();
   ensureStock(itemId, office);
   const was = db.prepare('SELECT quantity FROM item_stock WHERE item_id = ? AND office_id = ?').get(itemId, office).quantity;
   db.prepare('UPDATE item_stock SET quantity = ? WHERE item_id = ? AND office_id = ?').run(newCount, itemId, office);
   syncItemTotal(itemId);
-  const fullNote = `Set to ${newCount} (was ${was}).` + (note ? ' ' + note : '');
-  db.prepare('INSERT INTO transactions (item_id, user_id, office_id, type, quantity, note) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(itemId, userId, office, 'adjustment', newCount, fullNote);
-  return { quantity: newCount, was };
+  const fullNote = `Set to ${fmtAmount(item, newCount)} (was ${fmtAmount(item, was)}).` + (note ? ' ' + note : '');
+  db.prepare('INSERT INTO transactions (item_id, user_id, office_id, type, quantity, note, unit_label) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(itemId, userId, office, 'adjustment', newCount, fullNote, unitLabelFor(item));
+  return { quantity: newCount, was, unit_label: unitLabelFor(item) };
 });
 app.post('/api/items/:id/adjust', (req, res) => {
   const b = req.body || {};
-  const count = Number(b.count);
-  if (!Number.isInteger(count) || count < 0) {
-    return res.status(400).json({ error: 'Enter a whole number of 0 or more.' });
+  if (b.count === '' || b.count == null || !Number.isFinite(Number(b.count)) || Number(b.count) < 0) {
+    return res.status(400).json({ error: 'Enter an amount of 0 or more.' });
   }
   try {
-    res.json(applyAdjustment(Number(req.params.id), req.user.id, count, (b.note || '').trim(), officeFor(req, true)));
+    res.json(applyAdjustment(Number(req.params.id), req.user.id, Number(b.count), (b.note || '').trim(), officeFor(req, true)));
   } catch (err) {
     res.status(400).json({ error: cleanDbError(err) });
   }
@@ -649,7 +797,7 @@ app.post('/api/items/:id/transfer', (req, res) => {
   if (!multiOffice()) return res.status(400).json({ error: 'Turn on multi-office setup to transfer stock' });
   if (!officeExists(from) || !officeExists(to)) return res.status(400).json({ error: 'Pick both offices' });
   if (from === to) return res.status(400).json({ error: 'Pick two different offices' });
-  if (!Number.isInteger(qty) || qty <= 0) return res.status(400).json({ error: 'Enter a whole number of 1 or more' });
+  if (!Number.isFinite(qty) || qty <= 0) return res.status(400).json({ error: 'Enter an amount greater than 0' });
   try {
     res.json(applyTransfer(Number(req.params.id), req.user.id, from, to, qty, (b.note || '').trim()));
   } catch (err) {
@@ -658,6 +806,11 @@ app.post('/api/items/:id/transfer', (req, res) => {
 });
 
 // Full inventory export as CSV (includes inactive items, flagged).
+// Weighed items show their weight unit (lb...) in the Unit column.
+function csvUnit(r) { return isWeighed(r) ? (r.weight_unit || 'lb') : r.unit; }
+function csvTracking(r) {
+  return isWeighed(r) ? ['Weight', r.unit || '', r.pack_size ? `${r.pack_size} ${r.weight_unit || 'lb'}` : ''] : ['Count', '', ''];
+}
 app.get('/api/items.csv', (req, res) => {
   const office = officeFor(req, false);
   const q = itemSelect(office);
@@ -668,21 +821,24 @@ app.get('/api/items.csv', (req, res) => {
   };
   let header, lines;
   if (office) {
-    header = ['Name', 'Brand', 'Category', 'Location', 'Unit', 'Quantity', 'Low stock at', 'Barcode', 'Active'];
+    header = ['Name', 'Brand', 'Category', 'Location', 'Unit', 'Quantity', 'Low stock at', 'Barcode', 'Active', 'Tracked by', 'Package', 'Weight per package'];
     lines = [header.join(',')];
     for (const r of rows) {
-      lines.push([r.name, r.brand, r.category, r.location, r.unit, r.quantity, r.low_stock_threshold, r.barcode, r.active ? 'Yes' : 'No'].map(esc).join(','));
+      lines.push([r.name, r.brand, r.category, r.location, csvUnit(r), r.quantity, r.low_stock_threshold, r.barcode, r.active ? 'Yes' : 'No']
+        .concat(csvTracking(r)).map(esc).join(','));
     }
   } else {
     // All offices: total plus one column per office.
     const offices = db.prepare('SELECT id, name FROM offices WHERE active = 1 ORDER BY is_main DESC, sort_order, name').all();
     const by = stockBreakdown();
-    header = ['Name', 'Brand', 'Category', 'Unit', 'Total quantity'].concat(offices.map((o) => o.name), ['Barcode', 'Active']);
+    header = ['Name', 'Brand', 'Category', 'Unit', 'Total quantity'].concat(offices.map((o) => o.name),
+      ['Barcode', 'Active', 'Tracked by', 'Package', 'Weight per package']);
     lines = [header.map(esc).join(',')];
     for (const r of rows) {
       const st = by[r.id] || [];
       const per = offices.map((o) => { const x = st.find((s) => s.office_id === o.id); return x ? x.quantity : 0; });
-      lines.push([r.name, r.brand, r.category, r.unit, r.quantity].concat(per, [r.barcode, r.active ? 'Yes' : 'No']).map(esc).join(','));
+      lines.push([r.name, r.brand, r.category, csvUnit(r), r.quantity].concat(per, [r.barcode, r.active ? 'Yes' : 'No'], csvTracking(r))
+        .map(esc).join(','));
     }
   }
   const stamp = new Date().toISOString().slice(0, 10);
@@ -831,7 +987,9 @@ app.get('/api/offices', (req, res) => {
   const rows = db.prepare(
     `SELECT o.*,
        (SELECT COUNT(*) FROM users u WHERE u.office_id = o.id AND u.active = 1) AS tech_count,
-       (SELECT COALESCE(SUM(quantity),0) FROM item_stock s WHERE s.office_id = o.id) AS units_on_hand
+       (SELECT COALESCE(SUM(s.quantity),0) FROM item_stock s JOIN items i ON i.id = s.item_id
+          WHERE s.office_id = o.id AND i.track_by != 'weight') AS units_on_hand,
+       (SELECT COUNT(*) FROM item_stock s WHERE s.office_id = o.id AND s.quantity > 0) AS stocked_items
      FROM offices o ORDER BY o.is_main DESC, o.sort_order, o.name`
   ).all();
   res.json({ enabled: multiOffice(), offices: rows });
@@ -876,6 +1034,7 @@ function lowStockRows(office) {
   return db
     .prepare(
       `SELECT i.id, i.name, i.brand, i.barcode, i.image_url, c.name AS category, u.name AS unit,
+              i.track_by, i.weight_unit, i.pack_size,
               s.quantity, s.low_stock_threshold, s.office_id, o.name AS office, l.name AS location
        FROM item_stock s
        JOIN items i ON i.id = s.item_id
@@ -895,11 +1054,15 @@ app.get('/api/dashboard', (req, res) => {
   const office = officeFor(req, false);
   const totals = office
     ? db.prepare(
-        `SELECT COUNT(*) AS items, COALESCE(SUM(s.quantity),0) AS units
+        `SELECT COUNT(*) AS items,
+                COALESCE(SUM(CASE WHEN i.track_by = 'weight' THEN 0 ELSE s.quantity END),0) AS units
          FROM items i LEFT JOIN item_stock s ON s.item_id = i.id AND s.office_id = ?
          WHERE i.active = 1`
       ).get(office)
-    : db.prepare('SELECT COUNT(*) AS items, COALESCE(SUM(quantity),0) AS units FROM items WHERE active = 1').get();
+    : db.prepare(
+        `SELECT COUNT(*) AS items, COALESCE(SUM(CASE WHEN track_by = 'weight' THEN 0 ELSE quantity END),0) AS units
+         FROM items WHERE active = 1`
+      ).get();
   const lowStock = lowStockRows(office);
   const recent = db
     .prepare(
@@ -970,11 +1133,12 @@ function reportRows(fromIso, toIso, office) {
   const byOffice = office && multiOffice();
   return db
     .prepare(
-      `SELECT t.created_at, t.type, t.quantity, t.note,
-              i.name AS item_name, i.barcode AS item_barcode,
+      `SELECT t.created_at, t.type, t.quantity, t.note, t.unit_label,
+              i.name AS item_name, i.barcode AS item_barcode, un.name AS unit_name,
               c.name AS category, u.name AS user_name, o.name AS office_name
        FROM transactions t
        LEFT JOIN items i ON i.id = t.item_id
+       LEFT JOIN units un ON un.id = i.unit_id
        LEFT JOIN categories c ON c.id = i.category_id
        LEFT JOIN users u ON u.id = t.user_id
        LEFT JOIN offices o ON o.id = t.office_id
@@ -1000,26 +1164,45 @@ function fmtLocal(stamp, tz) {
 
 app.get('/api/report/summary', (req, res) => {
   const rows = reportRows(req.query.from, req.query.to, officeFor(req, false));
+  // Counted units and weights are kept apart (adding pails to pounds means
+  // nothing): byType holds counted units, byWeight holds per-unit weights.
   const byType = { receive: 0, checkout: 0, return: 0, adjustment: 0, transfer_in: 0, transfer_out: 0 };
+  const byWeight = {};
   const byItem = {};
   const byTech = {};
+  const add = (obj, k, n) => { obj[k] = round2((obj[k] || 0) + n); };
   for (const r of rows) {
-    byType[r.type] = (byType[r.type] || 0) + r.quantity;
-    const ik = r.item_name || '(deleted item)';
-    byItem[ik] = byItem[ik] || { item: ik, received: 0, taken: 0, returned: 0 };
-    if (r.type === 'receive') byItem[ik].received += r.quantity;
-    else if (r.type === 'checkout') byItem[ik].taken += r.quantity;
-    else if (r.type === 'return') byItem[ik].returned += r.quantity;
+    const wu = r.unit_label || null;
+    if (wu) {
+      if (['receive', 'checkout', 'return'].includes(r.type)) {
+        byWeight[wu] = byWeight[wu] || { receive: 0, checkout: 0, return: 0 };
+        add(byWeight[wu], r.type, r.quantity);
+      }
+    } else {
+      byType[r.type] = (byType[r.type] || 0) + r.quantity;
+    }
+    const name = r.item_name || '(deleted item)';
+    const ik = name + '|' + (wu || '');
+    // By item: received / taken / returned (adjustments and transfers aren't flows).
+    const col = { receive: 'received', checkout: 'taken', return: 'returned' }[r.type];
+    if (col) {
+      byItem[ik] = byItem[ik] || { item: name, unit_label: wu, received: 0, taken: 0, returned: 0 };
+      add(byItem[ik], col, r.quantity);
+    }
     if (r.type === 'checkout') {
       const tk = r.user_name || '-';
-      byTech[tk] = (byTech[tk] || 0) + r.quantity;
+      byTech[tk] = byTech[tk] || { tech: tk, taken: 0, weight: {} };
+      if (wu) add(byTech[tk].weight, wu, r.quantity);
+      else byTech[tk].taken += r.quantity;
     }
   }
+  const techWeight = (t) => Object.values(t.weight).reduce((a, n) => a + n, 0);
   res.json({
     count: rows.length,
     byType,
-    byItem: Object.values(byItem).sort((a, b) => b.taken - a.taken),
-    byTech: Object.entries(byTech).map(([tech, taken]) => ({ tech, taken })).sort((a, b) => b.taken - a.taken),
+    byWeight,
+    byItem: Object.values(byItem).sort((a, b) => b.taken - a.taken || a.item.localeCompare(b.item)),
+    byTech: Object.values(byTech).sort((a, b) => b.taken - a.taken || techWeight(b) - techWeight(a)),
   });
 });
 
@@ -1031,11 +1214,11 @@ app.get('/api/report.csv', (req, res) => {
     const s = v == null ? '' : String(v);
     return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   };
-  const header = [`Date/Time (${tz})`, 'Type', 'Quantity', 'Item', 'Barcode', 'Category', 'Tech']
+  const header = [`Date/Time (${tz})`, 'Type', 'Quantity', 'Unit', 'Item', 'Barcode', 'Category', 'Tech']
     .concat(multi ? ['Office'] : [], ['Note']);
   const lines = [header.map(esc).join(',')];
   for (const r of rows) {
-    lines.push([fmtLocal(r.created_at, tz), r.type, r.quantity, r.item_name, r.item_barcode, r.category, r.user_name]
+    lines.push([fmtLocal(r.created_at, tz), r.type, r.quantity, r.unit_label || r.unit_name || '', r.item_name, r.item_barcode, r.category, r.user_name]
       .concat(multi ? [r.office_name] : [], [r.note]).map(esc).join(','));
   }
   const label = (req.query.label || 'report').replace(/[^\w.-]+/g, '_');

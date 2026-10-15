@@ -86,6 +86,13 @@ CREATE TABLE IF NOT EXISTS items (
   quantity            INTEGER NOT NULL DEFAULT 0,   -- total across all offices (kept in sync)
   low_stock_threshold INTEGER NOT NULL DEFAULT 0,   -- default alert level for new offices
   notes               TEXT,
+  -- How the item is measured. 'count' = whole units (each, box, bottle).
+  -- 'weight' = amounts in weight_unit to the hundredth (e.g. 2.5 lb of bait);
+  -- quantities/thresholds then hold decimals (SQLite keeps them as REAL).
+  -- pack_size is the weight of one package (unit_id names the package, e.g. pail).
+  track_by            TEXT NOT NULL DEFAULT 'count' CHECK (track_by IN ('count','weight')),
+  weight_unit         TEXT,
+  pack_size           REAL,
   active              INTEGER NOT NULL DEFAULT 1,
   created_at          TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at          TEXT NOT NULL DEFAULT (datetime('now'))
@@ -111,9 +118,10 @@ CREATE TABLE IF NOT EXISTS transactions (
   user_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
   office_id  INTEGER REFERENCES offices(id) ON DELETE SET NULL,
   type       TEXT NOT NULL CHECK (type IN ('receive','checkout','return','adjustment','transfer_out','transfer_in')),
-  quantity   INTEGER NOT NULL,          -- always positive; `type` decides direction
+  quantity   INTEGER NOT NULL,          -- always positive; `type` decides direction (decimal for weighed items)
   note       TEXT,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  unit_label TEXT                       -- weight unit for weighed items (lb...); NULL = counted
 );
 
 CREATE INDEX IF NOT EXISTS idx_tx_item ON transactions(item_id);
