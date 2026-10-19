@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Allokis · Admin Console</title>
-  <link rel="icon" href="/img/favicon.svg?v=0.8.0" type="image/svg+xml" />
-  <link rel="stylesheet" href="/css/style.css?v=0.8.0" />
+  <link rel="icon" href="/img/favicon.svg?v=0.9.0" type="image/svg+xml" />
+  <link rel="stylesheet" href="/css/style.css?v=0.9.0" />
 </head>
 <body>
   <header class="admin-top">
@@ -14,7 +14,8 @@
       <button data-tab="dashboard" class="active">Dashboard</button>
       <button data-tab="receive">Receive Stock</button>
       <button data-tab="items">Items</button>
-      <button data-tab="techs">Techs</button>
+      <button data-tab="count">Count</button>
+      <button data-tab="techs">Team</button>
       <button data-tab="log">Log</button>
       <button data-tab="reports">Reports</button>
       <button data-tab="settings">Settings</button>
@@ -114,6 +115,7 @@
       <h2 class="page-title">Items</h2>
       <p class="page-sub">Everything in the catalog and how much is on hand.</p>
       <div style="display:flex; gap:14px; align-items:center; margin-bottom:14px; flex-wrap:wrap;">
+        <input id="itemSearch" class="search-input" type="search" placeholder="Search by name, brand, barcode, category or room" autocomplete="off" aria-label="Search items" />
         <button class="btn btn-sm" id="itemsExport">Export CSV</button>
         <label style="font-size:14px; color:var(--muted); display:flex; align-items:center; gap:6px; cursor:pointer;">
           <input type="checkbox" id="showInactive" style="width:auto;" /> Show inactive items
@@ -123,24 +125,91 @@
       <div id="itemLabelArea"></div>
     </section>
 
+    <!-- STOCK COUNT -->
+    <section id="count" class="tab">
+      <h2 class="page-title">Stock count</h2>
+      <p class="page-sub">Count what's really on the shelf, review the differences, then apply them all at once.</p>
+      <div class="field office-only" id="cntOfficeField" style="max-width:320px;">
+        <label for="cntOffice">Office</label>
+        <select id="cntOffice"></select>
+      </div>
+
+      <div class="card" id="cntStart" style="display:none;">
+        <h3>Start a count</h3>
+        <p class="muted-note">Pick what to count. The kiosk keeps working during the count: anything taken or returned after an item is counted is taken into account when you apply.</p>
+        <div class="row">
+          <div class="field"><label for="cntScope">What to count</label>
+            <select id="cntScope">
+              <option value="all">All items</option>
+              <option value="category">One category</option>
+              <option value="room">One room</option>
+            </select>
+          </div>
+          <div class="field" id="cntCatField" style="display:none;"><label for="cntCategory">Category</label><select id="cntCategory"></select></div>
+          <div class="field" id="cntRoomField" style="display:none;"><label for="cntRoom">Room</label><select id="cntRoom"></select></div>
+        </div>
+        <div class="field"><label for="cntNote">Note (optional)</label><input id="cntNote" placeholder="e.g. Quarter-end count" /></div>
+        <button class="btn btn-primary" id="cntBegin">Start count</button>
+      </div>
+
+      <div id="cntOpen" style="display:none;">
+        <div class="card">
+          <div class="card-head">
+            <h3 id="cntTitle">Count in progress</h3>
+            <div class="item-actions">
+              <button class="btn btn-sm" id="cntPrint">Print count sheet</button>
+              <button class="btn btn-sm btn-ghost" id="cntCancel">Cancel count</button>
+            </div>
+          </div>
+          <p class="muted-note" id="cntMeta"></p>
+          <div class="count-progress"><div class="bar"><span id="cntBar"></span></div><span class="mono" id="cntProgress"></span></div>
+          <div class="row" style="align-items:flex-end; margin-top:14px;">
+            <div class="field mono" style="margin:0;"><label for="cntScan">Scan or type a barcode</label><input id="cntScan" placeholder="Scan an item, then type the count" autocomplete="off" /></div>
+            <div class="field" style="margin:0;"><label for="cntFilter">Filter the list</label><input id="cntFilter" type="search" placeholder="Name, brand, barcode or room" autocomplete="off" /></div>
+            <label class="check-row" style="flex:0 0 auto; min-width:0; margin-bottom:12px;"><input type="checkbox" id="cntOnlyLeft" /> <span>Not counted yet</span></label>
+          </div>
+        </div>
+        <div class="card"><div id="cntTable"></div></div>
+        <div class="card count-apply">
+          <div><b id="cntSumm"></b><p class="muted-note" style="margin:4px 0 0;">Items you don't count are left as they are.</p></div>
+          <button class="btn btn-go" id="cntReview">Review and apply</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Past counts</h3>
+        <div id="cntHistory"></div>
+      </div>
+    </section>
+
     <!-- TECHS -->
     <section id="techs" class="tab">
-      <h2 class="page-title">Techs &amp; badges</h2>
-      <p class="page-sub">Add a tech to generate a scannable badge. Print it and they scan to sign in at the kiosk.</p>
+      <h2 class="page-title">Team &amp; badges</h2>
+      <p class="page-sub">Everyone gets a badge to scan at the kiosk. Admins and office managers also sign in to this console with a password.</p>
       <div class="card">
-        <h3>Add a tech</h3>
+        <h3>Add someone</h3>
         <div class="row">
-          <div class="field"><label>Name</label><input id="techNameInput" placeholder="Full name" /></div>
-          <div class="field"><label>Role</label>
-            <select id="techRole"><option value="tech">Tech</option><option value="admin">Admin</option></select>
+          <div class="field"><label for="techNameInput">Name</label><input id="techNameInput" placeholder="Full name" /></div>
+          <div class="field"><label for="techRole">Role</label>
+            <select id="techRole">
+              <option value="tech">Tech (kiosk only)</option>
+              <option value="manager" class="admin-only">Office manager (console, one office)</option>
+              <option value="admin" class="admin-only">Admin (whole console)</option>
+            </select>
           </div>
-          <div class="field office-only"><label>Home office</label><select id="techOffice"></select></div>
+          <div class="field office-only"><label for="techOffice">Home office</label><select id="techOffice"></select></div>
         </div>
-        <button class="btn btn-primary" id="techAdd">Add tech &amp; make badge</button>
+        <div class="row" id="techPwRow" style="display:none;">
+          <div class="field"><label for="techPassword">Console password</label><input id="techPassword" type="password" autocomplete="new-password" placeholder="At least 8 characters" /></div>
+          <div class="field"><p class="field-hint" style="margin:30px 0 0;">They sign in with their name and this password, and can change it under Settings.</p></div>
+        </div>
+        <p class="field-hint" id="techRoleHint" style="margin:0 0 14px;"></p>
+        <button class="btn btn-primary" id="techAdd">Add &amp; make badge</button>
       </div>
       <div class="card">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
           <h3 style="margin:0;">Team</h3>
+          <label class="check-row" style="margin-left:auto;"><input type="checkbox" id="showInactiveUsers" /> <span>Show inactive</span></label>
           <button class="btn btn-sm" id="printAllBadges">Print all badges</button>
         </div>
         <div id="techsTable" style="margin-top:14px;"></div>
@@ -201,9 +270,9 @@
     <!-- SETTINGS -->
     <section id="settings" class="tab">
       <h2 class="page-title">Settings</h2>
-      <p class="page-sub">Branding, barcode lookup, and your taxonomy.</p>
+      <p class="page-sub">Your account, kiosks, and how Allokis is set up.</p>
 
-      <div class="card">
+      <div class="card admin-only">
         <h3>Branding</h3>
         <p style="margin:-6px 0 16px; color:var(--muted); font-size:13px;">Make Allokis look like your company's own app. Shows on the kiosk, landing page, and browser tab.</p>
         <div class="field"><label>App name (your company)</label><input id="setCompany" placeholder="e.g. Ultra Pest Control" /></div>
@@ -256,7 +325,21 @@
         </div>
       </div>
 
-      <div class="card" id="officesCard">
+      <div class="card" id="kiosksCard">
+        <div class="card-head">
+          <h3>Kiosks</h3>
+          <button class="btn btn-sm btn-primary" id="kioskAdd">Pair a kiosk</button>
+        </div>
+        <p class="muted-note" style="margin-top:-6px;">Each stock-room computer is paired once with a code, so the kiosk can't be used by anyone else who finds the web address. Unpair a kiosk to shut it out right away.</p>
+        <div id="kioskList"></div>
+        <label class="check-row admin-only" style="margin-top:16px;">
+          <input type="checkbox" id="allowUnpaired" />
+          <span><b>Allow unpaired kiosks</b><br>
+          <small>Only for a kiosk on a private local network that nobody outside can reach. Leave this off if Allokis is reachable from the internet.</small></span>
+        </label>
+      </div>
+
+      <div class="card admin-only" id="officesCard">
         <h3>Offices</h3>
         <label class="check-row">
           <input type="checkbox" id="multiOfficeToggle" />
@@ -267,7 +350,7 @@
         <button class="btn btn-sm office-only" id="addOffice" style="margin-top:12px;">+ Add office</button>
       </div>
 
-      <div class="card">
+      <div class="card admin-only">
         <h3>Label printing</h3>
         <p style="margin:-6px 0 14px; color:var(--muted); font-size:13px;">How item barcode labels print. Pick a label size if you use a label printer (Dymo, Zebra, Rollo…); pick Regular paper for a normal printer.</p>
         <div class="row">
@@ -291,7 +374,7 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card admin-only">
         <h3>Barcode lookup</h3>
         <div class="row">
           <div class="field"><label>Barcode provider</label>
@@ -349,10 +432,10 @@
 
   <div class="toast" id="toast"></div>
 
-  <script src="/js/api.js?v=0.8.0"></script>
-  <script src="/js/branding.js?v=0.8.0"></script>
-  <script src="/js/code39.js?v=0.8.0"></script>
-  <script src="/js/print.js?v=0.8.0"></script>
-  <script src="/js/admin.js?v=0.8.0"></script>
+  <script src="/js/api.js?v=0.9.0"></script>
+  <script src="/js/branding.js?v=0.9.0"></script>
+  <script src="/js/code39.js?v=0.9.0"></script>
+  <script src="/js/print.js?v=0.9.0"></script>
+  <script src="/js/admin.js?v=0.9.0"></script>
 </body>
 </html>

@@ -14,6 +14,12 @@ let officeView = 'all';
 let labelPrefs = { size: 'sheet', showName: false };
 let companyName = '';
 
+// Who is signed in. Office managers work in their home office only (the
+// server enforces this too); admins see everything.
+let me = { role: 'admin' };
+function isMgr() { return me.role === 'manager'; }
+const ROLE_LABEL = { admin: 'Admin', manager: 'Office manager', tech: 'Tech' };
+
 // The app's built-in default name (older installs may still hold "StockTrax").
 function isDefaultName(n) { return !n || n === 'Allokis' || n === 'StockTrax'; }
 function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
@@ -26,8 +32,10 @@ async function loadOffices() {
   mainOffice = offices.find((o) => o.is_main) || offices[0] || null;
   document.body.classList.toggle('multi', multi);
   const sw = document.getElementById('officeSwitch');
-  sw.hidden = !multi;
-  if (multi) {
+  sw.hidden = !multi || isMgr();
+  if (multi && isMgr()) {
+    officeView = String(me.office_id);
+  } else if (multi) {
     const saved = lsGet('allokis.office') || lsGet('stocktrax.office') || 'all';
     officeView = saved === 'all' || activeOffices().some((o) => String(o.id) === saved) ? saved : 'all';
     document.getElementById('officeSel').innerHTML =
@@ -38,7 +46,12 @@ async function loadOffices() {
     officeView = mainOffice ? String(mainOffice.id) : 'all';
   }
 }
-function activeOffices() { return offices.filter((o) => o.active); }
+function allActiveOffices() { return offices.filter((o) => o.active); }
+// Offices this console can work in (an office manager: just their own).
+function activeOffices() {
+  const act = allActiveOffices();
+  return isMgr() && multi ? act.filter((o) => String(o.id) === String(me.office_id)) : act;
+}
 function officeById(id) { return offices.find((o) => String(o.id) === String(id)); }
 // Query-string fragment for the current view ('' in single-office mode).
 function officeQS(prefix) {
@@ -51,9 +64,9 @@ function workOffice() {
   return officeView !== 'all' ? Number(officeView) : (mainOffice ? mainOffice.id : null);
 }
 function viewingAll() { return multi && officeView === 'all'; }
-function officeOptions(selected, withAll) {
+function officeOptions(selected, withAll, list) {
   return (withAll ? '<option value="all">All offices</option>' : '') +
-    activeOffices().map((o) => `<option value="${o.id}"${String(o.id) === String(selected) ? ' selected' : ''}>${escapeHtml(o.name)}</option>`).join('');
+    (list || activeOffices()).map((o) => `<option value="${o.id}"${String(o.id) === String(selected) ? ' selected' : ''}>${escapeHtml(o.name)}</option>`).join('');
 }
 function officeLabel() {
   if (!multi) return '';
@@ -88,6 +101,7 @@ function loadTab(name) {
   if (name === 'dashboard') loadDashboard();
   else if (name === 'receive') loadReceive();
   else if (name === 'items') loadItems();
+  else if (name === 'count') loadCount();
   else if (name === 'techs') loadTechs();
   else if (name === 'log') loadLog();
   else if (name === 'reports') loadReports();
@@ -436,9 +450,29 @@ async function loadItems() {
     : 'Everything in the catalog and how much is on hand.';
   itemsById = {};
   items.forEach((i) => { itemsById[i.id] = i; });
-  document.getElementById('itemsTable').innerHTML = items.length
+  itemsList = items;
+  renderItems();
+}
+
+// Search box: matches name, brand, barcode, category and room (all words).
+function itemMatches(i, words) {
+  const hay = [i.name, i.brand, i.barcode, i.category, i.location, i.notes].filter(Boolean).join(' ').toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
+function renderItems() {
+  const items = itemsList;
+  const q = document.getElementById('itemSearch').value.trim().toLowerCase();
+  const words = q ? q.split(/\s+/) : [];
+  const shown = words.length ? items.filter((i) => itemMatches(i, words)) : items;
+  if (items.length && !shown.length) {
+    document.getElementById('itemsTable').innerHTML =
+      `<div class="empty">No items match "${escapeHtml(q)}".</div>`;
+    return;
+  }
+  document.getElementById('itemsTable').innerHTML = (words.length
+    ? `<p class="muted-note" style="margin:0 0 8px;">${shown.length} of ${items.length} items match.</p>` : '') + (shown.length
     ? table(['', 'Item', 'Category', 'Location', 'On hand', 'Threshold', 'Barcode', ''],
-        items.map((i) => `<tr class="${i.low ? 'is-low' : ''}" style="${i.active ? '' : 'opacity:.55;'}">
+        shown.map((i) => `<tr class="${i.low ? 'is-low' : ''}" style="${i.active ? '' : 'opacity:.55;'}">
           <td>${i.image_url ? `<img class="thumb-sm" src="${escapeAttr(i.image_url)}">` : '<span class="thumb-sm"></span>'}</td>
           <td>${escapeHtml(i.name)}${i.low ? ' <span class="pill low">LOW</span>' : ''}${i.active ? '' : ' <span class="pill adjustment">inactive</span>'}<br><small class="src" style="color:var(--muted)">${escapeHtml(i.brand || '')}</small></td>
           <td>${escapeHtml(i.category || '')}</td>
@@ -454,10 +488,15 @@ async function loadItems() {
             <button class="btn btn-sm" onclick="toggleItemActive(${i.id})">${i.active ? 'Deactivate' : 'Reactivate'}</button>
           </div></td>
         </tr>`))
-    : '<div class="empty">No items yet. Head to <b>Receive Stock</b> to add your first product.</div>';
+    : '<div class="empty">No items yet. Head to <b>Receive Stock</b> to add your first product.</div>');
 }
 
+let itemsList = [];
 document.getElementById('showInactive').addEventListener('change', loadItems);
+document.getElementById('itemSearch').addEventListener('input', renderItems);
+document.getElementById('itemSearch').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.target.value = ''; renderItems(); }
+});
 document.getElementById('itemsExport').addEventListener('click', () => { window.location = '/api/items.csv' + officeQS(); });
 
 function stockBreak(stock, item) {
@@ -656,7 +695,7 @@ async function transferItem(id) {
   const i = itemsById[id];
   let stock;
   try { stock = await itemStock(id); } catch (e) { return toast(e.message, true); }
-  const act = activeOffices();
+  const act = allActiveOffices();
   if (act.length < 2) return toast('Add a second office in Settings first', true);
   const from = workOffice();
   const to = (act.find((o) => o.id !== from) || {}).id;
@@ -665,7 +704,7 @@ async function transferItem(id) {
     <h3>Transfer: ${escapeHtml(i.name)}</h3>
     <div class="row">
       <div class="field"><label>From</label><select id="trFrom">${officeOptions(from)}</select><small id="trFromQty" style="color:var(--muted)"></small></div>
-      <div class="field"><label>To</label><select id="trTo">${officeOptions(to)}</select><small id="trToQty" style="color:var(--muted)"></small></div>
+      <div class="field"><label>To</label><select id="trTo">${officeOptions(to, false, act)}</select><small id="trToQty" style="color:var(--muted)"></small></div>
     </div>
     <div class="row">
       <div class="field mono" style="max-width:180px;"><label>${isWeighed(i) ? 'Weight (' + escapeHtml(wUnit(i)) + ')' : 'Quantity'}</label><input id="trQty" type="number" min="${isWeighed(i) ? '0.01' : '1'}" step="${isWeighed(i) ? '0.01' : '1'}" value="${isWeighed(i) ? '' : 1}"></div>
@@ -811,29 +850,52 @@ function printLowStock() {
 }
 document.getElementById('printLow').addEventListener('click', printLowStock);
 
-// ---- TECHS + BADGE PRINTING ----------------------------------------------
+// ---- TEAM + BADGE PRINTING -----------------------------------------------
+// Techs use the kiosk only. Office managers and admins also sign in to the
+// console with a password an admin sets (they can change it themselves).
 let techUsers = [];
+function isConsoleRole(r) { return r === 'admin' || r === 'manager'; }
 async function loadTechs() {
   const users = await api.get('/api/users');
   techUsers = users;
   if (multi) document.getElementById('techOffice').innerHTML = officeOptions(workOffice());
-  const shown = multi && !viewingAll() ? users.filter((u) => String(u.office_id) === String(officeView)) : users;
-  document.getElementById('techsTable').innerHTML = shown.length ? table(
+  syncRoleForm();
+  const showInactive = document.getElementById('showInactiveUsers').checked;
+  let shown = multi && !viewingAll() ? users.filter((u) => String(u.office_id) === String(officeView)) : users;
+  const hidden = shown.filter((u) => !u.active).length;
+  if (!showInactive) shown = shown.filter((u) => u.active);
+  document.getElementById('techsTable').innerHTML = (shown.length ? table(
     ['Name', 'Role'].concat(multi ? ['Home office'] : [], ['Badge', '']),
-    shown.map((u) => `<tr>
-      <td>${escapeHtml(u.name)}</td>
-      <td>${u.role}</td>
-      ${multi ? `<td><select class="tech-office" data-id="${u.id}" style="padding:6px 8px;border:1px solid var(--line);border-radius:8px;">${officeOptions(u.office_id)}</select></td>` : ''}
+    shown.map((u) => {
+      const canEdit = !isMgr() || u.role === 'tech';
+      const noPw = isConsoleRole(u.role) && !u.has_password;
+      return `<tr style="${u.active ? '' : 'opacity:.55;'}">
+      <td>${escapeHtml(u.name)}${u.id === me.id ? ' <small style="color:var(--muted)">(you)</small>' : ''}${u.active ? '' : ' <span class="pill adjustment">inactive</span>'}</td>
+      <td><span class="pill role-${u.role}">${ROLE_LABEL[u.role] || u.role}</span>${noPw ? '<br><small class="warn-text">No password yet, can\'t sign in</small>' : ''}</td>
+      ${multi ? `<td>${canEdit ? `<select class="tech-office" data-id="${u.id}" style="padding:6px 8px;border:1px solid var(--line);border-radius:8px;">${officeOptions(u.office_id)}</select>` : escapeHtml(u.office || '')}</td>` : ''}
       <td class="badge-code">${escapeHtml(u.badge_barcode || '-')}</td>
-      <td><button class="btn btn-sm" data-badge="${u.id}">Print badge</button></td>
-    </tr>`)
-  ) : '<div class="empty">No techs at this office yet.</div>';
+      <td><div class="item-actions">
+        <button class="btn btn-sm" data-badge="${u.id}">Print badge</button>
+        ${canEdit ? `<button class="btn btn-sm" data-edit-user="${u.id}">Edit</button>` : ''}
+        ${!isMgr() && isConsoleRole(u.role) && u.id !== me.id ? `<button class="btn btn-sm" data-pw-user="${u.id}">${u.has_password ? 'Reset password' : 'Set password'}</button>` : ''}
+      </div></td>
+    </tr>`;
+    })
+  ) : '<div class="empty">No one at this office yet.</div>') +
+    (!showInactive && hidden ? `<p class="muted-note" style="margin:10px 0 0;">${hidden} inactive ${hidden > 1 ? 'people' : 'person'} hidden.</p>` : '');
 }
+document.getElementById('showInactiveUsers').addEventListener('change', loadTechs);
 document.getElementById('techsTable').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-badge]');
-  if (!b) return;
-  const u = techUsers.find((x) => String(x.id) === b.dataset.badge);
-  if (u) printBadge(u.badge_barcode, u.name);
+  if (b) {
+    const u = techUsers.find((x) => String(x.id) === b.dataset.badge);
+    if (u) printBadge(u.badge_barcode, u.name);
+    return;
+  }
+  const ed = e.target.closest('button[data-edit-user]');
+  if (ed) return editUser(Number(ed.dataset.editUser));
+  const pw = e.target.closest('button[data-pw-user]');
+  if (pw) return setUserPassword(Number(pw.dataset.pwUser));
 });
 document.getElementById('techsTable').addEventListener('change', async (e) => {
   const sel = e.target.closest('select.tech-office');
@@ -842,20 +904,114 @@ document.getElementById('techsTable').addEventListener('change', async (e) => {
     await api.patch('/api/users/' + sel.dataset.id, { office_id: Number(sel.value) });
     toast('Home office updated');
     if (!viewingAll()) loadTechs();
-  } catch (err) { toast(err.message, true); }
+  } catch (err) { toast(err.message, true); loadTechs(); }
 });
+
+const ROLE_HINT = {
+  tech: 'Techs scan their badge at the kiosk. They have no console login.',
+  manager: 'Office managers sign in to the console and can receive, adjust, count and report for their home office, and add techs there. They can\'t change company settings.',
+  admin: 'Admins can do everything, including settings, offices and console logins.',
+};
+function syncRoleForm() {
+  const sel = document.getElementById('techRole');
+  if (isMgr()) [...sel.options].forEach((o) => { if (o.value !== 'tech') o.remove(); });
+  const r = sel.value;
+  document.getElementById('techPwRow').style.display = isConsoleRole(r) ? '' : 'none';
+  document.getElementById('techRoleHint').textContent = ROLE_HINT[r] || '';
+  document.getElementById('techAdd').innerHTML = r === 'tech' ? 'Add tech &amp; make badge' : 'Add ' + escapeHtml(ROLE_LABEL[r].toLowerCase()) + ' &amp; make badge';
+}
+document.getElementById('techRole').addEventListener('change', syncRoleForm);
 
 document.getElementById('techAdd').addEventListener('click', async () => {
   const name = val('techNameInput');
   if (!name) return toast('Enter a name', true);
+  const role = val('techRole');
+  const password = document.getElementById('techPassword').value;
+  if (isConsoleRole(role) && password.length < 8) return toast('Set a console password of at least 8 characters', true);
   try {
-    const u = await api.post('/api/users', { name, role: val('techRole'), office_id: multi ? Number(val('techOffice')) : undefined });
+    const u = await api.post('/api/users', {
+      name, role, password: isConsoleRole(role) ? password : undefined,
+      office_id: multi ? Number(val('techOffice')) : undefined,
+    });
     document.getElementById('techNameInput').value = '';
+    document.getElementById('techPassword').value = '';
     await loadTechs();
     printBadge(u.badge_barcode, u.name);
-    toast('Added ' + u.name);
+    toast('Added ' + u.name + (isConsoleRole(role) ? '. They can sign in now.' : ''));
   } catch (err) { toast(err.message, true); }
 });
+
+function editUser(id) {
+  const u = techUsers.find((x) => x.id === id);
+  if (!u) return;
+  const self = u.id === me.id;
+  const roleOpts = (isMgr() ? ['tech'] : ['tech', 'manager', 'admin'])
+    .map((r) => `<option value="${r}"${r === u.role ? ' selected' : ''}>${ROLE_LABEL[r]}</option>`).join('');
+  openModal(`
+    <h3>Edit ${escapeHtml(u.name)}</h3>
+    <div class="field"><label for="euName">Name</label><input id="euName" value="${escapeAttr(u.name)}"></div>
+    <div class="row">
+      <div class="field"><label for="euRole">Role</label><select id="euRole"${self ? ' disabled' : ''}>${roleOpts}</select></div>
+      ${multi ? `<div class="field"><label for="euOffice">Home office</label><select id="euOffice">${officeOptions(u.office_id)}</select></div>` : ''}
+    </div>
+    <div class="field" id="euPwField" style="display:none;"><label for="euPw">Console password</label><input id="euPw" type="password" autocomplete="new-password" placeholder="At least 8 characters"></div>
+    <p class="field-hint" id="euHint"></p>
+    <div class="field mono"><label for="euBadge">Badge code</label><input id="euBadge" value="${escapeAttr(u.badge_barcode || '')}"></div>
+    <p class="field-hint">Changing the badge code means printing a new badge; the old one stops working.</p>
+    ${self ? '<p class="field-hint">You can\'t change your own role or deactivate yourself.</p>' : `<label class="check-row"><input type="checkbox" id="euActive"${u.active ? ' checked' : ''}> <span>Active <small>(inactive people can't scan in or sign in; their history is kept)</small></span></label>`}
+    <div class="modal-actions"><button class="btn btn-primary" id="euSave">Save</button><button class="btn btn-ghost" onclick="closeModal()">Cancel</button></div>
+  `);
+  const sync = () => {
+    const r = document.getElementById('euRole').value;
+    const needPw = isConsoleRole(r) && !u.has_password && !isMgr();
+    document.getElementById('euPwField').style.display = needPw ? '' : 'none';
+    let hint = ROLE_HINT[r] || '';
+    if (r === 'tech' && isConsoleRole(u.role)) hint = 'Making them a tech removes their console sign-in and password.';
+    document.getElementById('euHint').textContent = hint;
+  };
+  document.getElementById('euRole').addEventListener('change', sync);
+  sync();
+  document.getElementById('euSave').addEventListener('click', async () => {
+    const role = document.getElementById('euRole').value;
+    const body = { name: document.getElementById('euName').value.trim(), badge_barcode: document.getElementById('euBadge').value.trim() };
+    if (!body.name) return toast('Name is required', true);
+    if (!body.badge_barcode) return toast('Badge code is required', true);
+    if (!self && role !== u.role) body.role = role;
+    if (multi) body.office_id = Number(document.getElementById('euOffice').value);
+    const act = document.getElementById('euActive');
+    if (act) body.active = act.checked ? 1 : 0;
+    const pwBox = document.getElementById('euPw');
+    const needPw = document.getElementById('euPwField').style.display !== 'none';
+    if (needPw && pwBox.value.length < 8) return toast('Set a console password of at least 8 characters', true);
+    try {
+      await api.patch('/api/users/' + id, body);
+      if (needPw) await api.post('/api/users/' + id + '/password', { password: pwBox.value });
+      closeModal();
+      await loadTechs();
+      toast('Saved');
+    } catch (err) { toast(err.message, true); }
+  });
+}
+
+function setUserPassword(id) {
+  const u = techUsers.find((x) => x.id === id);
+  if (!u) return;
+  openModal(`
+    <h3>${u.has_password ? 'Reset' : 'Set'} password: ${escapeHtml(u.name)}</h3>
+    <p class="muted-note" style="margin-top:-8px;">They sign in with the name <b>${escapeHtml(u.name)}</b> and this password. ${u.has_password ? 'Anywhere they are signed in now gets signed out.' : ''}</p>
+    <div class="field"><label for="spw">New password</label><input id="spw" type="password" autocomplete="new-password" placeholder="At least 8 characters"></div>
+    <div class="modal-actions"><button class="btn btn-primary" id="spwSave">Save password</button><button class="btn btn-ghost" onclick="closeModal()">Cancel</button></div>
+  `);
+  setTimeout(() => document.getElementById('spw').focus(), 0);
+  document.getElementById('spwSave').addEventListener('click', async () => {
+    const pw = document.getElementById('spw').value;
+    if (pw.length < 8) return toast('Passwords must be at least 8 characters', true);
+    try {
+      await api.post('/api/users/' + id + '/password', { password: pw });
+      closeModal(); await loadTechs(); toast('Password saved for ' + u.name);
+    } catch (err) { toast(err.message, true); }
+  });
+}
 
 function printBadge(code, name) {
   printLabel(code, name, 'badgeArea', 'badge');
@@ -950,9 +1106,9 @@ document.getElementById('logPrint').addEventListener('click', () => {
       <td>${escapeHtml(t.item_name || '(deleted)')}</td>
       <td class="mono">${escapeHtml(t.item_barcode || '')}</td>
       <td>${escapeHtml(t.user_name || '-')}</td>
-      <td>${escapeHtml(TYPE_LABEL[t.type] || t.type)}</td>
-      <td class="num">${t.type === 'adjustment' ? '=' : DIR_SIGN[t.type] || ''}${escapeHtml(txAmt(t))}</td>
-      <td><small>${escapeHtml(t.note || '')}</small></td>
+      <td>${escapeHtml(TYPE_LABEL[t.type] || t.type)}${t.undone_at ? ' (undone)' : ''}</td>
+      <td class="num">${t.undone_at ? '<s>' : ''}${t.type === 'adjustment' ? '=' : DIR_SIGN[t.type] || ''}${escapeHtml(txAmt(t))}${t.undone_at ? '</s>' : ''}</td>
+      <td><small>${t.undone_at ? 'Undone at the kiosk, stock put back. ' : ''}${escapeHtml(t.note || '')}</small></td>
     </tr>`).join('') + '</tbody></table>';
   Print.html(body, { title: 'Activity log', css: REPORT_CSS });
 });
@@ -964,6 +1120,16 @@ function txHeaders(withNote) {
 }
 function txRow(t, withNote) {
   const qty = (t.type === 'adjustment' ? '=' : (DIR_SIGN[t.type] || '+')) + escapeHtml(txAmt(t));
+  if (t.undone_at) {
+    return `<tr class="is-undone" title="Undone at the kiosk ${escapeAttr(fmtDateLong(t.undone_at))}">
+    <td class="sku">${fmtDate(t.created_at)}</td>
+    ${viewingAll() ? `<td>${escapeHtml(t.office_name || '')}</td>` : ''}
+    <td>${escapeHtml(t.item_name || '(deleted)')}</td>
+    <td>${escapeHtml(t.user_name || '-')}</td>
+    <td><span class="pill ${t.type}">${escapeHtml(TYPE_LABEL[t.type] || t.type)}</span> <span class="qty">${qty}</span> <span class="pill undone">Undone</span></td>
+    ${withNote ? `<td><small style="color:var(--muted)">Undone at the kiosk ${escapeHtml(fmtDate(t.undone_at))}. Stock was put back.${t.note ? ' ' + escapeHtml(t.note) : ''}</small></td>` : ''}
+  </tr>`;
+  }
   return `<tr>
     <td class="sku">${fmtDate(t.created_at)}</td>
     ${viewingAll() ? `<td>${escapeHtml(t.office_name || '')}</td>` : ''}
@@ -995,6 +1161,7 @@ async function loadSettings() {
   if (multi) document.getElementById('newLocationOffice').innerHTML = officeOptions(workOffice());
   renderLocations();
   renderOffices();
+  loadKiosks();
   refreshAccountStatus();
   loadAbout();
   document.getElementById('recoveryBox').style.display = 'none';
@@ -1197,7 +1364,7 @@ function kioskLink(id) {
     <h3>Kiosk link: ${escapeHtml(o.name)}</h3>
     <p style="color:var(--muted);font-size:13px;margin-top:-6px;">Open this link on the stock-room computer at ${escapeHtml(o.name)} (bookmark it or set it as the browser's home page). Every scan on that kiosk counts against ${escapeHtml(o.name)}'s stock.</p>
     <div class="field mono"><input id="kioskLinkInput" value="${escapeAttr(link)}" readonly></div>
-    <p style="color:var(--muted);font-size:12px;">Without an office in the link, the kiosk uses each tech's home office.</p>
+    <p style="color:var(--muted);font-size:12px;">Without an office in the link, the kiosk uses each tech's home office. A kiosk paired to an office under Settings, Kiosks always uses that office, whatever the link says.</p>
     <div class="modal-actions"><button class="btn btn-primary" id="copyKiosk">Copy link</button><button class="btn btn-ghost" onclick="closeModal()">Close</button></div>
   `);
   document.getElementById('copyKiosk').addEventListener('click', async () => {
@@ -1206,10 +1373,385 @@ function kioskLink(id) {
     catch (e) { inp.select(); toast('Press Ctrl+C to copy'); }
   });
 }
+// ---- kiosks (pairing) -------------------------------------------------------
+let kioskList = [];
+function ago(stamp) {
+  if (!stamp) return 'Never';
+  const d = new Date(String(stamp).replace(' ', 'T') + 'Z');
+  const m = Math.round((Date.now() - d.getTime()) / 60000);
+  if (m < 2) return 'Just now';
+  if (m < 60) return m + ' min ago';
+  if (m < 60 * 24) return Math.round(m / 60) + ' hr ago';
+  return fmtDate(stamp);
+}
+async function loadKiosks() {
+  let r;
+  try { r = await api.get('/api/kiosks'); } catch (e) { return; }
+  kioskList = r.kiosks;
+  document.getElementById('allowUnpaired').checked = !!r.allow_unpaired;
+  const el = document.getElementById('kioskList');
+  if (!kioskList.length) {
+    el.innerHTML = `<div class="empty" style="padding:16px;">No kiosks paired yet.${r.allow_unpaired ? '' : ' Until you pair one, the kiosk page asks for a pairing code.'}</div>`;
+    return;
+  }
+  el.innerHTML = table(['Kiosk'].concat(multi ? ['Office'] : [], ['Status', 'Last used', '']),
+    kioskList.map((k) => {
+      const status = k.paired
+        ? '<span class="pill receive">Paired</span>' + (k.code_active ? ' <small style="color:var(--muted)">(new code waiting)</small>' : '')
+        : (k.code_active ? '<span class="pill low">Waiting for code</span>' : '<span class="pill adjustment">Code expired</span>');
+      return `<tr>
+        <td><b>${escapeHtml(k.name)}</b></td>
+        ${multi ? `<td>${k.office ? escapeHtml(k.office) : '<span style="color:var(--muted)">Tech\'s home office</span>'}</td>` : ''}
+        <td>${status}</td>
+        <td>${escapeHtml(ago(k.last_seen_at))}</td>
+        <td><div class="item-actions">
+          <button class="btn btn-sm" data-kcode="${k.id}">${k.paired ? 'Re-pair' : 'New code'}</button>
+          <button class="btn btn-sm" data-kedit="${k.id}">Edit</button>
+          <button class="btn btn-sm" data-krevoke="${k.id}">Unpair</button>
+        </div></td>
+      </tr>`;
+    }));
+}
+function showPairCode(r, isNew) {
+  const link = location.origin + '/kiosk.html';
+  openModal(`
+    <h3>Pairing code: ${escapeHtml(r.name)}</h3>
+    <p class="muted-note" style="margin-top:-8px;">On the stock-room computer, open <b class="mono">${escapeHtml(link)}</b> and type this code. It works once, for the next ${r.expires_in_minutes} minutes.</p>
+    <div class="pair-code-show mono">${escapeHtml(r.code)}</div>
+    ${isNew ? '' : '<p class="field-hint">Once this code is used, the computer that was paired before stops working as a kiosk.</p>'}
+    <div class="modal-actions"><button class="btn btn-primary" onclick="closeModal(); loadKiosks();">Done</button></div>
+  `);
+}
+document.getElementById('kioskAdd').addEventListener('click', () => {
+  openModal(`
+    <h3>Pair a kiosk</h3>
+    <div class="field"><label for="kName">Kiosk name</label><input id="kName" placeholder="e.g. Main stock room"></div>
+    ${multi && !isMgr() ? `<div class="field"><label for="kOffice">Office</label><select id="kOffice"><option value="">Use each tech's home office</option>${officeOptions(workOffice())}</select>
+      <p class="field-hint" style="margin:6px 0 0;">Scans at this kiosk count against this office's stock.</p></div>` : ''}
+    <div class="modal-actions"><button class="btn btn-primary" id="kCreate">Get pairing code</button><button class="btn btn-ghost" onclick="closeModal()">Cancel</button></div>
+  `);
+  setTimeout(() => document.getElementById('kName').focus(), 0);
+  document.getElementById('kCreate').addEventListener('click', async () => {
+    const name = document.getElementById('kName').value.trim();
+    if (!name) return toast('Give the kiosk a name', true);
+    const o = document.getElementById('kOffice');
+    try {
+      const r = await api.post('/api/kiosks', { name, office_id: o && o.value ? Number(o.value) : null });
+      showPairCode(r, true);
+      loadKiosks();
+    } catch (e) { toast(e.message, true); }
+  });
+});
+document.getElementById('kioskList').addEventListener('click', async (e) => {
+  const c = e.target.closest('button[data-kcode]');
+  const ed = e.target.closest('button[data-kedit]');
+  const rv = e.target.closest('button[data-krevoke]');
+  if (c) {
+    const k = kioskList.find((x) => String(x.id) === c.dataset.kcode);
+    if (k.paired && !confirm(`Make a new pairing code for "${k.name}"? Use it to pair a replacement computer. The current one stops working once the new code is used.`)) return;
+    try { showPairCode(await api.post('/api/kiosks/' + k.id + '/code', {}), !k.paired); loadKiosks(); } catch (err) { toast(err.message, true); }
+  } else if (ed) {
+    const k = kioskList.find((x) => String(x.id) === ed.dataset.kedit);
+    openModal(`
+      <h3>Edit kiosk</h3>
+      <div class="field"><label for="keName">Kiosk name</label><input id="keName" value="${escapeAttr(k.name)}"></div>
+      ${multi && !isMgr() ? `<div class="field"><label for="keOffice">Office</label><select id="keOffice"><option value="">Use each tech's home office</option>${officeOptions(k.office_id)}</select></div>` : ''}
+      <div class="modal-actions"><button class="btn btn-primary" id="keSave">Save</button><button class="btn btn-ghost" onclick="closeModal()">Cancel</button></div>
+    `);
+    document.getElementById('keSave').addEventListener('click', async () => {
+      const body = { name: document.getElementById('keName').value.trim() };
+      const o = document.getElementById('keOffice');
+      if (o) body.office_id = o.value ? Number(o.value) : null;
+      try { await api.patch('/api/kiosks/' + k.id, body); closeModal(); loadKiosks(); toast('Kiosk saved'); } catch (err) { toast(err.message, true); }
+    });
+  } else if (rv) {
+    const k = kioskList.find((x) => String(x.id) === rv.dataset.krevoke);
+    if (!confirm(`Unpair "${k.name}"? It stops working right away. To use that computer again, pair it with a new code.`)) return;
+    try { await api.post('/api/kiosks/' + k.id + '/revoke', {}); loadKiosks(); toast('Kiosk unpaired'); } catch (err) { toast(err.message, true); }
+  }
+});
+document.getElementById('allowUnpaired').addEventListener('change', async (e) => {
+  const on = e.target.checked;
+  if (on && !confirm('Allow unpaired kiosks?\n\nAnyone who can reach this Allokis address could open the kiosk and record scans. Only turn this on for a private local network.')) {
+    e.target.checked = false;
+    return;
+  }
+  try {
+    await api.put('/api/settings', { kiosk_allow_unpaired: on ? '1' : '0' });
+    toast(on ? 'Unpaired kiosks are allowed' : 'Kiosks must be paired');
+    loadKiosks();
+  } catch (err) { e.target.checked = !on; toast(err.message, true); }
+});
+
 function renderChips(elId, rows, label) {
   document.getElementById(elId).innerHTML = rows.length
     ? rows.map((r) => `<span class="pill adjustment" style="margin:0 6px 6px 0;">${escapeHtml(r.name)}</span>`).join('')
     : `<div class="empty" style="padding:12px;">No ${label}s yet.</div>`;
+}
+
+// ---- STOCK COUNT ------------------------------------------------------------
+// One open count per office. Scan (or find) an item, type what's on the shelf,
+// press Enter, scan the next. Review the differences, then apply them all as
+// adjustments. Uncounted items are left alone.
+let countData = null;      // { open, history, office_id }
+let countLinesById = {};
+// Viewing "All offices": pick which office to count. Otherwise the office in view.
+function cntOffice() {
+  if (multi && viewingAll()) return Number(document.getElementById('cntOffice').value) || workOffice();
+  return workOffice();
+}
+async function loadCount() {
+  await ensureTaxonomy();
+  const sel = document.getElementById('cntOffice');
+  const pick = multi && viewingAll();
+  if (pick) {
+    const keep = sel.value;
+    sel.innerHTML = officeOptions(workOffice());
+    if (keep && [...sel.options].some((o) => o.value === keep)) sel.value = keep;
+  }
+  document.getElementById('cntOfficeField').style.display = pick ? '' : 'none';
+  try { countData = await api.get('/api/counts?office_id=' + cntOffice()); } catch (e) { return toast(e.message, true); }
+  renderCount();
+}
+document.getElementById('cntOffice').addEventListener('change', loadCount);
+
+function renderCount() {
+  const c = countData.open;
+  document.getElementById('cntStart').style.display = c ? 'none' : '';
+  document.getElementById('cntOpen').style.display = c ? '' : 'none';
+  renderCountHistory();
+  if (!c) {
+    document.getElementById('cntCategory').innerHTML = categories.map((x) => `<option value="${x.id}">${escapeHtml(x.name)}</option>`).join('');
+    const rooms = locationsFor(cntOffice());
+    document.getElementById('cntRoom').innerHTML = rooms.length
+      ? rooms.map((x) => `<option value="${x.id}">${escapeHtml(x.name)}</option>`).join('')
+      : '<option value="">No rooms set up yet</option>';
+    syncCountScope();
+    return;
+  }
+  countLinesById = {};
+  c.items.forEach((l) => { countLinesById[l.item_id] = l; });
+  document.getElementById('cntTitle').textContent = `Count #${c.id}: ${c.scope}`;
+  document.getElementById('cntMeta').textContent = `Started ${fmtDateLong(c.created_at)} by ${c.created_by_name || 'someone'}` +
+    (multi ? ' at ' + (c.office || '') : '') + (c.note ? '. ' + c.note : '.');
+  renderCountTable();
+  renderCountProgress();
+}
+function syncCountScope() {
+  const v = document.getElementById('cntScope').value;
+  document.getElementById('cntCatField').style.display = v === 'category' ? '' : 'none';
+  document.getElementById('cntRoomField').style.display = v === 'room' ? '' : 'none';
+}
+document.getElementById('cntScope').addEventListener('change', syncCountScope);
+
+document.getElementById('cntBegin').addEventListener('click', async () => {
+  const scope = document.getElementById('cntScope').value;
+  const body = { office_id: cntOffice(), note: val('cntNote') };
+  if (scope === 'category') body.category_id = Number(val('cntCategory')) || null;
+  if (scope === 'room') {
+    body.location_id = Number(val('cntRoom')) || null;
+    if (!body.location_id) return toast('Add a stock room under Settings first', true);
+  }
+  try {
+    await api.post('/api/counts', body);
+    document.getElementById('cntNote').value = '';
+    await loadCount();
+    toast('Count started. Scan the first item.');
+    document.getElementById('cntScan').focus();
+  } catch (e) { toast(e.message, true); }
+});
+
+function lineDiff(l) {
+  if (l.counted == null || l.expected == null) return null;
+  return round2(l.counted - l.expected);
+}
+function diffHtml(l) {
+  const d = lineDiff(l);
+  if (d == null) return '<span style="color:var(--muted)">-</span>';
+  if (d === 0) return '<span class="diff-ok">Matches</span>';
+  return `<span class="${d > 0 ? 'diff-up' : 'diff-down'}">${d > 0 ? '+' : '−'}${escapeHtml(amt(l, Math.abs(d)))}</span>`;
+}
+function countRowHtml(l) {
+  const w = isWeighed(l);
+  const moved = l.counted != null && round2(l.on_hand) !== round2(l.expected);
+  return `<tr data-line="${l.item_id}" class="${l.counted != null ? 'is-counted' : ''}">
+    <td>${l.image_url ? `<img class="thumb-sm" src="${escapeAttr(l.image_url)}">` : '<span class="thumb-sm"></span>'}</td>
+    <td>${escapeHtml(l.name)}${l.active ? '' : ' <span class="pill adjustment">inactive</span>'}<br><small style="color:var(--muted)">${escapeHtml([l.brand, l.barcode].filter(Boolean).join(' · '))}</small></td>
+    <td>${escapeHtml(l.location || '')}</td>
+    <td class="num">${escapeHtml(amtUnit(l, l.counted != null ? l.expected : l.on_hand))}${moved ? `<span class="stock-break">now ${escapeHtml(amt(l, l.on_hand))} (moved since counted)</span>` : ''}</td>
+    <td class="num"><div class="count-in"><input type="number" min="0" step="${w ? '0.01' : '1'}" data-count="${l.item_id}" value="${l.counted != null ? l.counted : ''}" placeholder="" aria-label="Counted ${escapeAttr(l.name)}"><span>${w ? escapeHtml(wUnit(l)) : ''}</span></div></td>
+    <td class="num" data-diff="${l.item_id}">${diffHtml(l)}</td>
+  </tr>`;
+}
+function renderCountTable() {
+  const c = countData.open;
+  const q = document.getElementById('cntFilter').value.trim().toLowerCase();
+  const words = q ? q.split(/\s+/) : [];
+  const onlyLeft = document.getElementById('cntOnlyLeft').checked;
+  const rows = c.items.filter((l) => (!onlyLeft || l.counted == null) && (!words.length || itemMatches(l, words)));
+  document.getElementById('cntTable').innerHTML = rows.length
+    ? table(['', 'Item', 'Room', 'Expected', 'Counted', 'Difference'], rows.map(countRowHtml))
+    : `<div class="empty">${onlyLeft && !words.length ? 'Everything has been counted. Review and apply when ready.' : 'No items match.'}</div>`;
+}
+function renderCountProgress() {
+  const c = countData.open;
+  const done = c.items.filter((l) => l.counted != null).length;
+  const diffs = c.items.filter((l) => { const d = lineDiff(l); return d != null && d !== 0; }).length;
+  const pct = c.items.length ? Math.round((done / c.items.length) * 100) : 0;
+  document.getElementById('cntBar').style.width = pct + '%';
+  document.getElementById('cntProgress').textContent = `${done} of ${c.items.length} counted`;
+  document.getElementById('cntSumm').textContent = done
+    ? `${done} counted, ${diffs} with a difference, ${c.items.length - done} not counted.`
+    : 'Nothing counted yet.';
+  document.getElementById('cntReview').disabled = !done;
+}
+document.getElementById('cntFilter').addEventListener('input', renderCountTable);
+document.getElementById('cntOnlyLeft').addEventListener('change', renderCountTable);
+
+const lineSaves = {}; // item id -> { raw, promise } so Enter + change don't save twice
+function saveCountLine(itemId, raw) {
+  const p = lineSaves[itemId];
+  if (p && p.raw === raw) return p.promise;
+  const promise = doSaveCountLine(itemId, raw).finally(() => { if (lineSaves[itemId] && lineSaves[itemId].promise === promise) delete lineSaves[itemId]; });
+  lineSaves[itemId] = { raw, promise };
+  return promise;
+}
+async function doSaveCountLine(itemId, raw) {
+  const c = countData.open;
+  const l = countLinesById[itemId];
+  let counted = null;
+  if (String(raw).trim() !== '') {
+    counted = readAmount(l, raw, true);
+    if (counted == null) { toast(amountError(l, true), true); return false; }
+  }
+  if (counted === l.counted) return true;
+  try {
+    const r = await api.put(`/api/counts/${c.id}/lines/${itemId}`, { counted });
+    Object.assign(l, r.line);
+    const tr = document.querySelector(`#cntTable tr[data-line="${itemId}"]`);
+    if (tr) {
+      tr.classList.toggle('is-counted', l.counted != null);
+      tr.querySelector(`[data-diff="${itemId}"]`).innerHTML = diffHtml(l);
+    }
+    renderCountProgress();
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
+}
+// Save on change; Enter saves and goes back to the scan box for the next item.
+document.getElementById('cntTable').addEventListener('change', (e) => {
+  const inp = e.target.closest('input[data-count]');
+  if (inp) saveCountLine(Number(inp.dataset.count), inp.value);
+});
+document.getElementById('cntTable').addEventListener('keydown', async (e) => {
+  const inp = e.target.closest('input[data-count]');
+  if (!inp || e.key !== 'Enter') return;
+  e.preventDefault();
+  if (await saveCountLine(Number(inp.dataset.count), inp.value)) {
+    inp.dataset.saved = '1';
+    const scan = document.getElementById('cntScan');
+    scan.value = '';
+    scan.focus();
+  }
+});
+
+// Scan box: jump to that item's count. Items outside this count's scope are added.
+document.getElementById('cntScan').addEventListener('keydown', async (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const code = e.target.value.trim();
+  if (!code) return;
+  const c = countData.open;
+  let line = c.items.find((l) => (l.barcode || '').toLowerCase() === code.toLowerCase());
+  if (!line) {
+    let res;
+    try { res = await api.get('/api/lookup/' + encodeURIComponent(code) + '?office_id=' + c.office_id); } catch (err) { return toast(err.message, true); }
+    if (res.found !== 'local') return toast('That barcode is not in your catalog. Add it under Receive Stock first.', true);
+    if (!confirm(`"${res.item.name}" isn't part of this count (${c.scope}). Add it?`)) return;
+    try {
+      const r = await api.put(`/api/counts/${c.id}/lines/${res.item.id}`, {});
+      c.items.push(r.line);
+      line = r.line;
+      countLinesById[line.item_id] = line;
+      renderCountProgress();
+    } catch (err) { return toast(err.message, true); }
+  }
+  // make sure the row is visible, then focus its input
+  document.getElementById('cntFilter').value = '';
+  document.getElementById('cntOnlyLeft').checked = false;
+  renderCountTable();
+  const inp = document.querySelector(`#cntTable input[data-count="${line.item_id}"]`);
+  const tr = inp.closest('tr');
+  tr.classList.add('flash');
+  setTimeout(() => tr.classList.remove('flash'), 1200);
+  tr.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  inp.focus();
+  inp.select();
+  e.target.value = '';
+});
+
+document.getElementById('cntCancel').addEventListener('click', async () => {
+  const c = countData.open;
+  if (!confirm(`Cancel count #${c.id}? Nothing on hand changes, and the counts entered so far are discarded.`)) return;
+  try { await api.post(`/api/counts/${c.id}/cancel`, {}); await loadCount(); toast('Count cancelled'); } catch (e) { toast(e.message, true); }
+});
+
+document.getElementById('cntReview').addEventListener('click', () => {
+  const c = countData.open;
+  const counted = c.items.filter((l) => l.counted != null);
+  const diffs = counted.filter((l) => lineDiff(l) !== 0);
+  const left = c.items.length - counted.length;
+  openModal(`
+    <h3>Review count #${c.id}</h3>
+    <p class="muted-note" style="margin-top:-8px;">${counted.length} item${counted.length === 1 ? '' : 's'} counted. ${diffs.length ? `${diffs.length} will be adjusted:` : 'Everything you counted matches. Applying just closes the count.'}</p>
+    ${diffs.length ? `<div class="review-list">${table(['Item', 'Expected', 'Counted', 'Difference'], diffs.map((l) => `<tr>
+      <td>${escapeHtml(l.name)}</td><td class="num">${escapeHtml(amt(l, l.expected))}</td><td class="num">${escapeHtml(amt(l, l.counted))}</td><td class="num">${diffHtml(l)}</td></tr>`))}</div>` : ''}
+    ${left ? `<p class="field-hint" style="margin:12px 0 0;">${left} item${left === 1 ? ' was' : 's were'} not counted and will stay as they are.</p>` : ''}
+    <div class="field" style="margin-top:14px;"><label for="cntApplyNote">Note for the activity log (optional)</label><input id="cntApplyNote" value="${escapeAttr(c.note || '')}" placeholder="e.g. Quarter-end count"></div>
+    <div class="modal-actions"><button class="btn btn-go" id="cntApply">Apply ${diffs.length ? diffs.length + ' adjustment' + (diffs.length === 1 ? '' : 's') : 'and close'}</button><button class="btn btn-ghost" onclick="closeModal()">Back to counting</button></div>
+  `);
+  document.getElementById('cntApply').addEventListener('click', async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const r = await api.post(`/api/counts/${c.id}/apply`, { note: document.getElementById('cntApplyNote').value.trim() });
+      closeModal();
+      await loadCount();
+      toast(r.adjusted ? `Count applied: ${r.adjusted} item${r.adjusted === 1 ? '' : 's'} adjusted` : 'Count closed. Everything matched.');
+    } catch (e) { ev.target.disabled = false; toast(e.message, true); }
+  });
+});
+
+// Printable count sheet for counting on paper (no expected amounts, so the
+// count isn't influenced by what the system says).
+document.getElementById('cntPrint').addEventListener('click', () => {
+  const c = countData.open;
+  const groups = {};
+  c.items.forEach((l) => { (groups[l.location || 'No room set'] = groups[l.location || 'No room set'] || []).push(l); });
+  const names = Object.keys(groups);
+  const tableFor = (rows) => `<table><thead><tr><th>Item</th><th>Barcode</th><th>Unit</th><th class="num">Counted</th></tr></thead><tbody>${rows.map((l) => `<tr>
+    <td><b>${escapeHtml(l.name)}</b>${l.brand ? `<br><small>${escapeHtml(l.brand)}</small>` : ''}</td>
+    <td class="mono">${escapeHtml(l.barcode || '')}</td>
+    <td>${escapeHtml(isWeighed(l) ? wUnit(l) : (l.unit || ''))}</td>
+    <td class="box" style="width:1.2in;"></td></tr>`).join('')}</tbody></table>`;
+  const o = officeById(c.office_id);
+  const body = printHeader('Stock count sheet', `Count #${c.id} · ${c.scope}${multi && o ? ' · ' + o.name : ''} · ${c.items.length} items`) +
+    (names.length > 1 ? names.map((n) => `<h2>${escapeHtml(n)}</h2>` + tableFor(groups[n])).join('') : tableFor(c.items)) +
+    '<div class="foot">Counted by: ____________________ &nbsp; Date: ____________ &nbsp; Enter the counts in Allokis under Count.</div>';
+  Print.html(body, { title: 'Count sheet', css: REPORT_CSS });
+});
+
+function renderCountHistory() {
+  const h = countData.history || [];
+  document.getElementById('cntHistory').innerHTML = h.length
+    ? table(['#', 'Started', 'What', 'By', 'Result'], h.map((c) => `<tr>
+        <td class="sku">${c.id}</td>
+        <td>${escapeHtml(fmtDate(c.created_at))}</td>
+        <td>${escapeHtml(c.scope || '')}${c.note ? `<br><small style="color:var(--muted)">${escapeHtml(c.note)}</small>` : ''}</td>
+        <td>${escapeHtml(c.created_by_name || '')}</td>
+        <td>${c.status === 'applied'
+          ? `<span class="pill receive">Applied</span> <small style="color:var(--muted)">${c.counted} counted, ${c.adjusted} adjusted, ${escapeHtml(fmtDate(c.closed_at))}</small>`
+          : `<span class="pill adjustment">Cancelled</span> <small style="color:var(--muted)">${escapeHtml(fmtDate(c.closed_at || c.created_at))}</small>`}</td>
+      </tr>`))
+    : '<div class="empty" style="padding:16px;">No finished counts yet.</div>';
 }
 
 // ---- REPORTS --------------------------------------------------------------
@@ -1317,7 +1859,8 @@ async function runReport() {
 
 // ---- table + util ---------------------------------------------------------
 function table(headers, rows) {
-  const head = headers.map((h) => `<th class="${h === 'On hand' || h === 'Threshold' ? 'num' : ''}">${h}</th>`).join('');
+  const NUM = ['On hand', 'Threshold', 'Expected', 'Counted', 'Difference'];
+  const head = headers.map((h) => `<th class="${NUM.includes(h) ? 'num' : ''}">${h}</th>`).join('');
   return `<table><thead><tr>${head}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }
 function val(id) { return document.getElementById(id).value.trim(); }
@@ -1390,8 +1933,10 @@ async function refreshAccountStatus() {
 // ---- session guard + init -------------------------------------------------
 (async function init() {
   try {
-    const me = await api.get('/api/me'); // 401 if not signed in
-    document.getElementById('whoName').textContent = me.name || 'Admin';
+    me = await api.get('/api/me'); // 401 if not signed in
+    document.body.classList.toggle('role-manager', isMgr());
+    document.getElementById('whoName').textContent = (me.name || 'Admin') +
+      (isMgr() ? ' (Office manager' + (me.office ? ', ' + me.office : '') + ')' : '');
     await loadOffices();
     await loadLabelPrefs();
     loadDashboard();

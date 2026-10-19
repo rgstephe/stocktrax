@@ -22,9 +22,17 @@ Ultra Pest Control.
   Known products just add quantity.
 - **Kiosk check-out / check-in.** A tech scans their printed badge to sign in,
   then scans items to **take** or **return**. Each scan is logged with their
-  name and a timestamp.
+  name and a timestamp. Scanned twice by mistake? Tap **Undo** on that line.
+  Barcode torn off? Tap **Can't scan it? Find it by name**.
+- **Paired kiosks.** Each stock-room computer is paired once with a short code
+  from Settings, so nobody else who finds the web address can use the kiosk.
+- **Stock counts.** Count everything, one category or one room: scan an item,
+  type what's on the shelf, press Enter, scan the next. Review the differences
+  and apply them all at once. Print a blank count sheet for counting on paper.
+- **Admins and office managers.** Add more people who can sign in to the
+  console. Office managers see and manage only their own office.
 - **Printable badges & labels.** Generates real, scannable Code 39 barcodes in
-  the browser. Print a badge per tech straight from the Techs screen.
+  the browser. Print a badge per tech straight from the Team screen.
 - **Low-stock dashboard.** Set a threshold per item; the dashboard flags
   anything at or below it.
 - **Date-range reports.** Pick a week, a month, or any custom range, see a
@@ -37,6 +45,8 @@ Ultra Pest Control.
   Low-stock alerts, reports and the audit log all use the weight.
 - **Stock locations.** Define your own rooms/areas (warehouse, chemical room,
   tool room…) and assign one to each item, so techs can see where to grab it.
+- **Item search.** Find any item on the Items tab by name, brand, barcode,
+  category or room.
 - **Edit, adjust & retire items.** Edit any item's details, correct the on-hand
   count with a reason (kept in the audit log), and deactivate discontinued
   products without losing their history.
@@ -90,11 +100,15 @@ you may need build tools: `python3`, `make`, and a C++ compiler.)
 
 1. Open the **Admin console**.
 2. Go to **Settings** → set your company name and confirm the barcode provider.
-3. Go to **Techs** → add each tech; a badge is generated and shown for printing.
-   Print one per tech (laminate them; they live in a stock room).
-4. Go to **Receive Stock** → scan your existing inventory in to seed quantities.
-5. On the stock-room laptop, open the **Kiosk** page and go full-screen (F11).
-   Plug in the USB scanner. That's the whole tech-facing experience.
+3. Go to **Team** → add each tech; a badge is generated and shown for printing.
+   Print one per tech (laminate them; they live in a stock room). Add office
+   managers or other admins here too, with a console password.
+4. Go to **Receive Stock** → scan your existing inventory in to seed quantities
+   (or receive it, then do a full **Count** to set exact numbers).
+5. Go to **Settings → Kiosks → Pair a kiosk** and note the code. On the
+   stock-room laptop, open the **Kiosk** page, type the code, and go
+   full-screen (F11). Plug in the USB scanner. That's the whole tech-facing
+   experience.
 
 The scanner just needs to act as a **keyboard wedge** (type the barcode, then
 send Enter). This is the default mode for nearly every USB scanner.
@@ -109,6 +123,11 @@ send Enter). This is the default mode for nearly every USB scanner.
 ```
 
 - Default mode is **Take**. Tap **Return** to switch to check-ins.
+- **Undo** on any line of the session reverses that scan (only the tech's own
+  scans, within 15 minutes). The scan stays in the activity log marked
+  "Undone" and is left out of reports.
+- **Can't scan it? Find it by name** opens a search; tap the item (or press
+  Enter for the top match).
 - Sessions auto-close after 45 seconds of inactivity, or when the tech taps
   **Done**.
 
@@ -120,7 +139,8 @@ src/
   auth.js         Password hashing (scrypt), recovery codes, tokens (no deps)
   reset-admin.js  Command-line admin password reset (lockout fallback)
   db.js           SQLite init, migrations, first-run seed
-  schema.sql      Tables: users, items, transactions, sessions, settings
+  schema.sql      Tables: users, items, transactions, sessions, settings,
+                  offices, kiosks, stock counts
   barcode.js      Pluggable barcode-lookup providers
 public/
   index.html      Landing
@@ -151,7 +171,6 @@ into the code:
 ### Roadmap ideas
 - Photo upload for products without a database image
 - Camera-based take/return on mobile (the scanner is already reusable)
-- Multiple admin accounts with roles/permissions (e.g. office managers limited to their own office)
 - Supplier field on items, so the reorder list can group by supplier
 - Report breakdowns by location
 
@@ -159,8 +178,22 @@ into the code:
 
 The admin console is protected by a password login with server-side sessions.
 Passwords are hashed with scrypt (via Node's built-in `crypto`; no plaintext,
-no external dependency). The kiosk stays login-free by design: techs identify
-themselves by scanning their badge, not by signing in.
+no external dependency). Techs never log in: they identify themselves by
+scanning their badge at a paired kiosk.
+
+**Roles:** *Admin* (everything), *Office manager* (the console for their home
+office only: receive, adjust, count, reports, log, and adding techs there; no
+company settings, offices or console logins) and *Tech* (kiosk only). Admins
+set a password when they add an admin or manager, and can reset it from the
+Team tab. Allokis won't let you remove the last admin who can sign in.
+
+**Kiosk pairing:** the kiosk page only works on a browser that was paired with
+a one-time code from **Settings → Kiosks** (or one where an admin is signed
+in). The code works once, for 15 minutes; the kiosk then keeps a long random
+token in a cookie. **Unpair** a kiosk to shut it out at once. A kiosk paired
+to an office always counts scans against that office. For a kiosk on a private
+local network only, you can switch on **Allow unpaired kiosks**; unknown badge
+scans are then rate limited so badge codes can't be guessed.
 
 **First login:** user `Admin`, password from `ADMIN_PASSWORD` (default `admin`).
 Change it immediately under **Settings → Account & security**, and generate a

@@ -2,6 +2,45 @@
 
 All notable changes to Allokis (formerly StockTrax), newest first.
 
+## 0.9.0: Undo, find by name, stock counts, office managers, paired kiosks
+- **New: Undo at the kiosk.** Every line in a tech's session has an **Undo**
+  button for a double scan or the wrong item. The stock goes back, the scan
+  stays in the activity log marked "Undone", and reports leave it out. A tech
+  can only undo their own scans, within 15 minutes.
+- **New: "Can't scan it? Find it by name"** at the kiosk. Type part of the
+  name, brand or barcode and tap the item (Enter picks the top match). Weighed
+  items still ask for the weight.
+- **New: item search** on the Items tab (name, brand, barcode, category, room).
+- **New: Count tab (stock counts).** Start a count of all items, one category
+  or one room. Scan an item, type what's on the shelf, press Enter, scan the
+  next. A progress bar, a "Not counted yet" filter, and a printable count
+  sheet for counting on paper. **Review and apply** turns every difference
+  into an adjustment in one go, noted "Stock count #N" in the log. Items you
+  don't count are left alone. The kiosk keeps working during a count: anything
+  taken or returned after an item was counted is still accounted for. Past
+  counts are listed with who ran them and how many items changed.
+- **New: office managers and more admins.** The Techs tab is now **Team**.
+  Add an **Office manager** (signs in to the console for their home office
+  only: receive, adjust, count, reports, log, add techs there) or another
+  **Admin**, with a console password. Admins can reset those passwords, edit
+  anyone's name, role, office and badge, and deactivate people. You can't
+  change your own role, and Allokis keeps at least one admin who can sign in.
+  Sign-in names are no longer case sensitive.
+- **New: paired kiosks (Settings > Kiosks).** The kiosk page now asks for a
+  one-time pairing code before it can be used, so nobody who finds your
+  Allokis address can look up badges or record scans. Pair each stock-room
+  computer once; rename, re-pair (for a replacement laptop) or unpair it any
+  time. A kiosk can be paired to an office. A browser where an admin or
+  manager is signed in works as a kiosk without pairing. For a kiosk on a
+  private network only, **Allow unpaired kiosks** turns pairing off (unknown
+  badge scans are then rate limited).
+- New badges get 6 random characters (TECH-XXXXXX). Existing badges keep working.
+- **After upgrading, pair your kiosk once:** in the admin console go to
+  Settings > Kiosks > Pair a kiosk, then type the code on the kiosk screen.
+- **Automatic upgrade:** new tables and columns are added on first start and
+  the users table gains the manager role. Nothing to do by hand, and
+  `docker-compose.yml` is unchanged.
+
 ## 0.8.0: Track items by weight
 - **New: track an item by weight instead of by count.** Each item can now be
   tracked by **Count** (whole units, as before) or by **Weight** in pounds,

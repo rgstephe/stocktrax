@@ -387,3 +387,94 @@ body:not(.multi) .office-only { display: none !important; }
 .weigh-actions { display: flex; gap: 12px; justify-content: center; margin-top: 14px; }
 .weigh-actions .btn { min-width: 140px; font-size: 17px; padding: 12px 18px; }
 body.kiosk .weigh-actions .btn-ghost { color: var(--k-text); border-color: var(--k-line-2); }
+
+/* ---- v0.9.0: kiosk pairing, undo, find by name ---------------------------- */
+.pair-prompt p { max-width: 460px; margin: 0 auto; line-height: 1.5; }
+.pair-form { display: flex; gap: 10px; justify-content: center; margin-top: 24px; flex-wrap: wrap; }
+.pair-code {
+  width: 230px; font-family: var(--mono); font-size: 26px; font-weight: 700; letter-spacing: .08em;
+  text-align: center; text-transform: uppercase; padding: 10px 14px; border-radius: 12px;
+  border: 2px solid var(--k-line-2); background: var(--k-field); color: var(--k-text);
+}
+.pair-code:focus { outline: none; border-color: #2f9e96; box-shadow: 0 0 0 4px rgba(47,158,150,.25); }
+.pair-code::placeholder { color: var(--k-muted); opacity: .5; }
+.pair-form .btn { font-size: 17px; padding: 12px 22px; }
+.pair-err { color: var(--k-take-amt); font-weight: 700; font-size: 15px; min-height: 22px; margin-top: 14px; }
+
+.link-btn {
+  display: block; margin: 8px auto 0; background: none; border: none; padding: 4px 6px;
+  color: var(--k-muted); font-size: 14px; text-decoration: underline; text-underline-offset: 3px;
+}
+.link-btn:hover { color: var(--k-text); }
+
+.session-list .undo-btn {
+  flex: none; background: transparent; color: var(--k-muted); border: 1px solid var(--k-line-2);
+  border-radius: 8px; padding: 8px 12px; font-size: 13px; font-weight: 700;
+}
+.session-list .undo-btn:hover { color: var(--k-text); border-color: var(--k-muted); }
+.session-list .undo-btn:disabled { opacity: .5; }
+.session-list li.undone { opacity: .55; }
+.session-list li.undone .amt { font-size: 14px; color: var(--k-muted); text-transform: uppercase; letter-spacing: .06em; }
+
+.find-card { text-align: left; max-width: 520px; }
+.find-card .weigh-q, .find-card .weigh-hint { text-align: center; }
+.find-input {
+  width: 100%; font-size: 20px; padding: 12px 14px; border-radius: 12px;
+  border: 2px solid var(--k-line-2); background: var(--k-field); color: var(--k-text); font-family: var(--sans);
+}
+.find-input:focus { outline: none; border-color: #2f9e96; box-shadow: 0 0 0 4px rgba(47,158,150,.25); }
+.find-list { list-style: none; margin: 12px 0 0; padding: 0; max-height: 46vh; overflow-y: auto; }
+.find-list li { margin-bottom: 8px; }
+.find-item {
+  width: 100%; display: flex; align-items: center; gap: 12px; text-align: left;
+  background: var(--k-field); color: var(--k-text); border: 1px solid var(--k-line-2);
+  border-radius: 10px; padding: 10px 12px; font-size: 15px;
+}
+.find-item:hover, .find-item.first { border-color: #2f9e96; }
+.find-item .thumb { width: 40px; height: 40px; border-radius: 8px; background: var(--k-panel); object-fit: cover; flex: none; }
+.find-item .meta { display: flex; flex-direction: column; min-width: 0; }
+.find-item .nm { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.find-item .sub { color: var(--k-muted); font-size: 12px; }
+.find-empty { color: var(--k-muted); text-align: center; padding: 14px 0; font-size: 14px; }
+
+/* ---- v0.9.0: admin console (roles, item search, stock count, kiosks) ------- */
+body.role-manager .admin-only { display: none !important; }
+.muted-note { color: var(--muted); font-size: 13px; margin: 0 0 14px; }
+.warn-text { color: #7a5210; font-size: 12px; font-weight: 600; }
+.search-input {
+  flex: 1 1 320px; max-width: 460px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px;
+  font-size: 15px; font-family: var(--sans); background: #fff;
+}
+.search-input:focus { outline: 3px solid rgba(15,95,92,.25); border-color: var(--accent); }
+.search-input::placeholder { color: var(--muted); opacity: .6; }
+
+.pill.undone { background: #eceff3; color: #6b7683; text-transform: uppercase; letter-spacing: .04em; font-size: 11px; }
+tr.is-undone td { color: var(--muted); }
+tr.is-undone .qty { text-decoration: line-through; }
+.pill.role-admin { background: var(--ink); color: #fff; }
+.pill.role-manager { background: #e6ecfb; color: #23408f; }
+.pill.role-tech { background: #eceff3; color: #445; }
+
+.count-progress { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--muted); }
+.count-progress .bar { flex: 1; height: 8px; background: var(--paper); border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.count-progress .bar span { display: block; height: 100%; width: 0; background: var(--go); transition: width .25s ease; }
+.count-in { display: inline-flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.count-in input {
+  width: 96px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; text-align: right;
+  font-family: var(--mono); font-size: 15px; background: #fff;
+}
+.count-in input:focus { outline: 3px solid rgba(15,95,92,.25); border-color: var(--accent); }
+.count-in span { font-family: var(--mono); font-size: 13px; color: var(--muted); min-width: 1.6em; text-align: left; }
+#cntTable tr.is-counted td { background: #fbfaf7; }
+#cntTable tr.flash td { background: var(--go-bg); transition: background .3s ease; }
+.diff-ok { color: var(--go); font-weight: 700; font-family: var(--sans); font-size: 13px; }
+.diff-up { color: #14603f; font-weight: 700; }
+.diff-down { color: #8f3418; font-weight: 700; }
+.count-apply { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.review-list { max-height: 45vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
+.review-list table { font-size: 13px; }
+
+.pair-code-show {
+  font-size: 34px; font-weight: 800; letter-spacing: .1em; text-align: center; padding: 18px;
+  background: var(--paper); border: 1px dashed var(--line); border-radius: 10px; margin: 6px 0 4px; color: var(--ink);
+}

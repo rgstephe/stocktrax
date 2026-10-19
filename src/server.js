@@ -13,6 +13,7 @@
 
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { execSync } = require('child_process');
 const express = require('express');
 
@@ -115,11 +116,25 @@ function officeExists(id) {
 //    (meaning "all offices") unless `required`, in which case main is used.
 function officeFor(req, required) {
   if (!multiOffice()) return mainOfficeId();
+  // Office managers, and kiosks pinned to an office, always work in that office.
+  const forced = forcedOffice(req);
+  if (forced) return forced;
   const raw = (req.body && req.body.office_id != null ? req.body.office_id : req.query.office_id);
   const id = Number(raw);
   if (raw != null && raw !== '' && raw !== 'all' && Number.isInteger(id) && officeExists(id)) return id;
   return required ? mainOfficeId() : null;
 }
+
+// The one office this request is locked to, if any (multi-office mode only).
+function forcedOffice(req) {
+  if (!multiOffice()) return null;
+  if (req.user && req.user.role === 'manager' && req.user.office_id && officeExists(req.user.office_id)) {
+    return req.user.office_id;
+  }
+  if (!req.user && req.kiosk && req.kiosk.office_id && officeExists(req.kiosk.office_id)) return req.kiosk.office_id;
+  return null;
+}
+function isManager(req) { return !!(req.user && req.user.role === 'manager'); }
 
 // Make sure an item has a stock row at an office (new offices start at 0,
 // using the item's default low-stock level).
@@ -279,7 +294,7 @@ function cleanDbError(err) {
 // Only these settings keys may be written, and some are format-checked.
 const ALLOWED_SETTINGS = new Set([
   'company_name', 'brand_tagline', 'logo_data_url', 'barcode_provider', 'barcode_api_key', 'theme_default',
-  'multi_office_enabled', 'label_size', 'label_show_name',
+  'multi_office_enabled', 'label_size', 'label_show_name', 'kiosk_allow_unpaired',
 ]);
 const LABEL_SIZES = ['sheet', '2.25x1.25', '2x1', '3x1', '4x2', '4x6'];
 const BARCODE_PROVIDERS = ['upcitemdb', 'openfoodfacts'];
@@ -316,6 +331,10 @@ function clearSessionCookie(res) {
   res.setHeader('Set-Cookie', `st_session=; HttpOnly;${secure} SameSite=Lax; Path=/; Max-Age=0`);
 }
 
+// Roles that can sign in to the console. Techs only use the kiosk.
+const CONSOLE_ROLES = ['admin', 'manager'];
+const ROLES = ['admin', 'manager', 'tech'];
+
 function currentUser(req) {
   const token = parseCookies(req).st_session;
   if (!token) return null;
@@ -325,7 +344,9 @@ function currentUser(req) {
     db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
     return null;
   }
-  return db.prepare('SELECT id, name, role FROM users WHERE id = ? AND active = 1').get(s.user_id) || null;
+  return db.prepare(
+    "SELECT id, name, role, office_id FROM users WHERE id = ? AND active = 1 AND role IN ('admin','manager')"
+  ).get(s.user_id) || null;
 }
 function requireAuth(req, res, next) {
   const u = currentUser(req);
@@ -333,9 +354,57 @@ function requireAuth(req, res, next) {
   req.user = u;
   next();
 }
-function optionalAuth(req, res, next) {
-  req.user = currentUser(req);
+// Admin-only actions (company-wide settings, offices, console logins).
+function requireAdmin(req, res, next) {
+  if (!req.user || req.user.role !== 'admin') return res.status(403).json({ error: 'Only an admin can do that.' });
   next();
+}
+function endSessions(userId) {
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+}
+
+// ---- kiosk pairing ---------------------------------------------------------
+// A kiosk browser is paired once: an admin creates a short pairing code in
+// Settings > Kiosks, someone types it on the kiosk, and the kiosk receives a
+// long random token in an httpOnly cookie. Kiosk routes (badge lookup, item
+// lookup, take/return, undo, search) need that cookie, or a console session,
+// unless "Allow unpaired kiosks" is switched on for a trusted local network.
+const KIOSK_COOKIE = 'allokis_kiosk';
+const KIOSK_COOKIE_AGE = 60 * 60 * 24 * 365 * 5; // 5 years, in seconds
+const PAIR_CODE_MS = 15 * 60 * 1000;            // a pairing code works for 15 minutes
+function sha256(s) { return crypto.createHash('sha256').update(String(s)).digest('hex'); }
+function cookieSecure() { return String(process.env.COOKIE_SECURE || '').toLowerCase() === 'true' ? ' Secure;' : ''; }
+function setKioskCookie(res, token) {
+  res.setHeader('Set-Cookie', `${KIOSK_COOKIE}=${token}; HttpOnly;${cookieSecure()} SameSite=Lax; Path=/; Max-Age=${KIOSK_COOKIE_AGE}`);
+}
+// "K7Q4-9MZX": 8 characters, no look-alikes (0/O, 1/I).
+function generatePairCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const g = () => Array.from({ length: 4 }, () => chars[crypto.randomInt(chars.length)]).join('');
+  return `${g()}-${g()}`;
+}
+function normPairCode(c) { return String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+const kioskSeen = new Map(); // kiosk id -> last time we wrote last_seen_at
+function kioskFromReq(req) {
+  const token = parseCookies(req)[KIOSK_COOKIE];
+  if (!token) return null;
+  const k = db.prepare('SELECT id, name, office_id FROM kiosks WHERE token_hash = ? AND revoked_at IS NULL').get(sha256(token));
+  if (!k) return null;
+  const now = Date.now();
+  if (now - (kioskSeen.get(k.id) || 0) > 60 * 1000) {
+    kioskSeen.set(k.id, now);
+    db.prepare("UPDATE kiosks SET last_seen_at = datetime('now') WHERE id = ?").run(k.id);
+  }
+  return k;
+}
+function allowUnpaired() { return getSetting('kiosk_allow_unpaired', '0') === '1'; }
+// Gate for kiosk routes. Also picks up a console session, so receiving and
+// adjusting (admin actions that share /api/transactions) keep working.
+function requireKiosk(req, res, next) {
+  req.user = currentUser(req);
+  req.kiosk = kioskFromReq(req);
+  if (req.kiosk || req.user || allowUnpaired()) return next();
+  return res.status(401).json({ error: 'This kiosk is not paired yet.', code: 'KIOSK_UNPAIRED' });
 }
 
 // Simple in-memory rate limiting for login/recovery (per IP, 15-min window).
@@ -349,6 +418,18 @@ function tooMany(ip) {
   return rec.count > 10;
 }
 function clearAttempts(ip) { attempts.delete(ip); }
+
+// Unknown badge scans from kiosks that aren't paired (only possible with
+// "Allow unpaired kiosks" on) are rate limited, so badge codes can't be guessed.
+const badgeMisses = new Map();
+function tooManyBadgeMisses(ip, miss) {
+  const now = Date.now();
+  const rec = badgeMisses.get(ip) || { count: 0, first: now };
+  if (now - rec.first > 15 * 60 * 1000) { rec.count = 0; rec.first = now; }
+  if (miss) rec.count++;
+  badgeMisses.set(ip, rec);
+  return rec.count > 30;
+}
 
 // Purge expired sessions hourly.
 setInterval(() => {
@@ -376,8 +457,48 @@ app.get('/api/branding', (req, res) => {
   });
 });
 
-// Kiosk: which office is this kiosk for? Public, name only.
-app.get('/api/kiosk/office/:id', (req, res) => {
+// --- kiosk pairing (public) -------------------------------------------------
+
+// What the kiosk page needs to know before anyone scans.
+app.get('/api/kiosk/status', (req, res) => {
+  const kiosk = kioskFromReq(req);
+  let office = null;
+  if (kiosk && kiosk.office_id && multiOffice()) {
+    office = db.prepare('SELECT id, name FROM offices WHERE id = ? AND active = 1').get(kiosk.office_id) || null;
+  }
+  res.json({
+    paired: !!kiosk,
+    allow_unpaired: allowUnpaired(),
+    console_session: !!currentUser(req),
+    kiosk: kiosk ? { name: kiosk.name, office } : null,
+  });
+});
+
+// Pair this browser using the code shown in Settings > Kiosks.
+app.post('/api/kiosk/pair', (req, res) => {
+  if (tooMany(req.ip)) return res.status(429).json({ error: 'Too many attempts. Wait a few minutes and try again.' });
+  const code = normPairCode((req.body || {}).code);
+  if (code.length !== 8) return res.status(400).json({ error: 'Pairing codes are 8 letters and numbers, like K7Q4-9MZX.' });
+  const k = db.prepare(
+    'SELECT * FROM kiosks WHERE pair_code_hash = ? AND pair_expires_at > ? AND revoked_at IS NULL'
+  ).get(sha256(code), Date.now());
+  if (!k) return res.status(401).json({ error: "That code didn't work. It may have expired; make a new one in Settings > Kiosks." });
+  clearAttempts(req.ip);
+  const token = randomToken();
+  db.prepare(
+    "UPDATE kiosks SET token_hash = ?, pair_code_hash = NULL, pair_expires_at = NULL, paired_at = datetime('now'), last_seen_at = datetime('now') WHERE id = ?"
+  ).run(sha256(token), k.id);
+  setKioskCookie(res, token);
+  res.json({ ok: true, name: k.name });
+});
+
+// ===========================================================================
+// KIOSK routes: need a paired kiosk (or a console session, or "Allow unpaired
+// kiosks" switched on).
+// ===========================================================================
+
+// Kiosk: which office is this kiosk for? Name only.
+app.get('/api/kiosk/office/:id', requireKiosk, (req, res) => {
   const row = db.prepare('SELECT id, name FROM offices WHERE id = ? AND active = 1').get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Office not found' });
   res.json(row);
@@ -387,7 +508,11 @@ app.get('/api/version', (req, res) => {
   res.json({ version: pkg.version, name: 'Allokis' });
 });
 
-app.get('/api/users/badge/:barcode', (req, res) => {
+app.get('/api/users/badge/:barcode', requireKiosk, (req, res) => {
+  const trusted = !!(req.kiosk || req.user);
+  if (!trusted && tooManyBadgeMisses(req.ip, false)) {
+    return res.status(429).json({ error: 'Too many unknown badges. Wait a few minutes and try again.' });
+  }
   const row = db
     .prepare(
       `SELECT u.id, u.name, u.role, u.badge_barcode, u.office_id, o.name AS office
@@ -395,11 +520,14 @@ app.get('/api/users/badge/:barcode', (req, res) => {
        WHERE u.badge_barcode = ? AND u.active = 1`
     )
     .get(req.params.barcode.trim());
-  if (!row) return res.status(404).json({ error: 'Badge not recognized' });
+  if (!row) {
+    if (!trusted) tooManyBadgeMisses(req.ip, true);
+    return res.status(404).json({ error: 'Badge not recognized' });
+  }
   res.json(row);
 });
 
-app.get('/api/items/barcode/:barcode', (req, res) => {
+app.get('/api/items/barcode/:barcode', requireKiosk, (req, res) => {
   const q = itemSelect(officeFor(req, true));
   const row = db
     .prepare(`${q.sql} WHERE i.barcode = @barcode`)
@@ -408,9 +536,56 @@ app.get('/api/items/barcode/:barcode', (req, res) => {
   res.json(itemWithLabels(row));
 });
 
-// Kiosk records checkout/return without a login. Receiving/adjusting stock is
-// an admin action and requires a session.
-app.post('/api/transactions', optionalAuth, (req, res) => {
+// "Can't scan it?" search at the kiosk: active items by name, brand or barcode.
+app.get('/api/kiosk/items/search', requireKiosk, (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 2) return res.json([]);
+  const sel = itemSelect(officeFor(req, true));
+  const like = '%' + q.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
+  const rows = db.prepare(
+    `${sel.sql} WHERE i.active = 1 AND (i.name LIKE @like ESCAPE '\\' OR i.brand LIKE @like ESCAPE '\\' OR i.barcode LIKE @like ESCAPE '\\')
+     ORDER BY (i.name LIKE @starts ESCAPE '\\') DESC, i.name COLLATE NOCASE LIMIT 8`
+  ).all({ ...sel.params, like, starts: like.slice(1) });
+  res.json(rows.map(itemWithLabels));
+});
+
+// Undo a kiosk scan (a double scan, the wrong item). Only the tech who made
+// it, only take/return scans, and only for a short while. The original row
+// stays in the activity log marked "Undone", and the stock is put back.
+const UNDO_WINDOW_MS = 15 * 60 * 1000;
+const undoScan = db.transaction((txId, userId) => {
+  const t = db.prepare('SELECT * FROM transactions WHERE id = ?').get(txId);
+  if (!t) throw new Error('That scan was not found');
+  if (t.undone_at) throw new Error('That scan was already undone');
+  if (!['checkout', 'return'].includes(t.type)) throw new Error('Only take and return scans can be undone here');
+  if (!userId || t.user_id !== userId) throw new Error('You can only undo your own scans');
+  const age = Date.now() - Date.parse(String(t.created_at).replace(' ', 'T') + 'Z');
+  if (!(age < UNDO_WINDOW_MS)) throw new Error('Too late to undo this scan. Ask an admin to adjust the count.');
+  const item = db.prepare('SELECT * FROM items WHERE id = ?').get(t.item_id);
+  if (!item) throw new Error('Item not found');
+  if ((t.unit_label || null) !== unitLabelFor(item)) throw new Error('This item has changed since. Ask an admin to adjust the count.');
+  const office = t.office_id || mainOfficeId();
+  ensureStock(item.id, office);
+  const stock = db.prepare('SELECT quantity FROM item_stock WHERE item_id = ? AND office_id = ?').get(item.id, office);
+  const newQty = round2(stock.quantity - DIRECTION[t.type] * t.quantity);
+  if (newQty < 0) throw new Error(`Can't undo: only ${fmtAmount(item, stock.quantity)} on hand now`);
+  db.prepare('UPDATE item_stock SET quantity = ? WHERE item_id = ? AND office_id = ?').run(newQty, item.id, office);
+  syncItemTotal(item.id);
+  db.prepare("UPDATE transactions SET undone_at = datetime('now'), undone_by = ? WHERE id = ?").run(userId, t.id);
+  return { ok: true, quantity: newQty, unit_label: unitLabelFor(item) };
+});
+app.post('/api/kiosk/undo', requireKiosk, (req, res) => {
+  const b = req.body || {};
+  try {
+    res.json(undoScan(Number(b.transaction_id), Number(b.user_id) || null));
+  } catch (err) {
+    res.status(400).json({ error: cleanDbError(err) });
+  }
+});
+
+// Kiosk records checkout/return. Receiving/adjusting stock is an admin
+// action and requires a console session.
+app.post('/api/transactions', requireKiosk, (req, res) => {
   const b = req.body || {};
   const { item_id, user_id, type } = b;
   const quantity = Number(b.quantity);
@@ -426,6 +601,11 @@ app.post('/api/transactions', optionalAuth, (req, res) => {
   if ((type === 'receive' || type === 'adjustment') && !req.user) {
     return res.status(401).json({ error: 'Admin login required for this action' });
   }
+  // Take/return scans must name an active tech (the one signed in at the kiosk).
+  if ((type === 'checkout' || type === 'return') && !req.user) {
+    const tech = db.prepare('SELECT id FROM users WHERE id = ? AND active = 1').get(Number(user_id) || 0);
+    if (!tech) return res.status(400).json({ error: 'Sign in with your badge first' });
+  }
   try {
     res.status(201).json(applyMovement(item_id, user_id || null, type, quantity, b.note, officeFor(req, true)));
   } catch (err) {
@@ -439,7 +619,7 @@ app.post('/api/login', (req, res) => {
   if (tooMany(req.ip)) return res.status(429).json({ error: 'Too many attempts. Wait a few minutes and try again.' });
   const { name, password } = req.body || {};
   const user = db
-    .prepare("SELECT * FROM users WHERE name = ? AND role = 'admin' AND active = 1")
+    .prepare("SELECT * FROM users WHERE name = ? COLLATE NOCASE AND role IN ('admin','manager') AND active = 1 AND password_hash IS NOT NULL")
     .get((name || '').trim());
   if (!user || !verifyPassword(password || '', user.password_hash)) {
     return res.status(401).json({ error: 'Invalid username or password' });
@@ -464,7 +644,8 @@ app.get('/api/me', (req, res) => {
   const u = currentUser(req);
   if (!u) return res.status(401).json({ error: 'Not authenticated' });
   const row = db.prepare('SELECT recovery_hash FROM users WHERE id = ?').get(u.id);
-  res.json({ ...u, recovery_set: !!(row && row.recovery_hash) });
+  const office = u.office_id ? db.prepare('SELECT name FROM offices WHERE id = ?').get(u.office_id) : null;
+  res.json({ ...u, office: office ? office.name : null, recovery_set: !!(row && row.recovery_hash) });
 });
 
 // Forgot-password: reset using the saved recovery code. Rotates the code and
@@ -476,7 +657,7 @@ app.post('/api/recover', (req, res) => {
     return res.status(400).json({ error: 'New password must be at least 8 characters.' });
   }
   const user = db
-    .prepare("SELECT * FROM users WHERE name = ? AND role = 'admin' AND active = 1")
+    .prepare("SELECT * FROM users WHERE name = ? COLLATE NOCASE AND role IN ('admin','manager') AND active = 1")
     .get((name || '').trim());
   const codeUpper = String(code || '').trim().toUpperCase();
   if (!user || !user.recovery_hash || !verifyPassword(codeUpper, user.recovery_hash)) {
@@ -797,6 +978,9 @@ app.post('/api/items/:id/transfer', (req, res) => {
   if (!multiOffice()) return res.status(400).json({ error: 'Turn on multi-office setup to transfer stock' });
   if (!officeExists(from) || !officeExists(to)) return res.status(400).json({ error: 'Pick both offices' });
   if (from === to) return res.status(400).json({ error: 'Pick two different offices' });
+  if (isManager(req) && from !== req.user.office_id) {
+    return res.status(403).json({ error: 'You can only transfer stock out of your own office' });
+  }
   if (!Number.isFinite(qty) || qty <= 0) return res.status(400).json({ error: 'Enter an amount greater than 0' });
   try {
     res.json(applyTransfer(Number(req.params.id), req.user.id, from, to, qty, (b.note || '').trim()));
@@ -877,28 +1061,63 @@ app.get('/api/transactions', (req, res) => {
 
 // --- users / techs ---------------------------------------------------------
 
-const USER_COLS = `SELECT u.id, u.name, u.role, u.badge_barcode, u.active, u.created_at, u.office_id, o.name AS office
+// Roles: admin (whole console), manager (console for their home office only)
+// and tech (kiosk only). Admins and managers sign in with their name and a
+// password an admin sets for them; techs never get a password.
+const USER_COLS = `SELECT u.id, u.name, u.role, u.badge_barcode, u.active, u.created_at, u.office_id, o.name AS office,
+    CASE WHEN u.password_hash IS NOT NULL THEN 1 ELSE 0 END AS has_password
   FROM users u LEFT JOIN offices o ON o.id = u.office_id`;
 app.get('/api/users', (req, res) => {
-  res.json(db.prepare(`${USER_COLS} ORDER BY u.name COLLATE NOCASE`).all());
+  const mine = isManager(req) && multiOffice();
+  res.json(db.prepare(`${USER_COLS} ${mine ? 'WHERE u.office_id = @office' : ''} ORDER BY u.name COLLATE NOCASE`)
+    .all(mine ? { office: req.user.office_id } : {}));
 });
 
+// New badges: TECH- plus 6 random characters (older 4-character badges keep working).
 function randomBadge() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let s = '';
-  for (let i = 0; i < 4; i++) s += chars[Math.floor(Math.random() * chars.length)];
-  return `TECH-${s}`;
+  for (let tries = 0; tries < 20; tries++) {
+    const code = 'TECH-' + Array.from({ length: 6 }, () => chars[crypto.randomInt(chars.length)]).join('');
+    if (!db.prepare('SELECT 1 FROM users WHERE badge_barcode = ?').get(code)) return code;
+  }
+  throw new Error('Could not make a unique badge. Try again.');
+}
+function activeAdminCount(exceptId) {
+  return db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND active = 1 AND password_hash IS NOT NULL AND id != ?")
+    .get(exceptId || 0).n;
+}
+// Two console users can't share a sign-in name (names are matched ignoring case).
+function consoleNameTaken(name, exceptId) {
+  return !!db.prepare(
+    "SELECT 1 FROM users WHERE name = ? COLLATE NOCASE AND role IN ('admin','manager') AND id != ?"
+  ).get(String(name || '').trim(), exceptId || 0);
+}
+function checkPassword(pw) {
+  if (!pw || String(pw).length < 8) throw new Error('Passwords must be at least 8 characters.');
+  if (String(pw).length > 200) throw new Error('That password is too long.');
+  return String(pw);
 }
 
 app.post('/api/users', (req, res) => {
   const b = req.body || {};
-  if (!b.name) return res.status(400).json({ error: 'Name is required' });
-  const badge = (b.badge_barcode || randomBadge()).toUpperCase();
+  const name = String(b.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'Name is required' });
+  let role = ROLES.includes(b.role) ? b.role : 'tech';
+  let office = b.office_id && officeExists(Number(b.office_id)) ? Number(b.office_id) : mainOfficeId();
+  if (isManager(req)) {
+    if (role !== 'tech') return res.status(403).json({ error: 'Office managers can add techs only.' });
+    office = req.user.office_id || mainOfficeId();
+  }
+  let pwHash = null;
   try {
-    const office = b.office_id && officeExists(Number(b.office_id)) ? Number(b.office_id) : mainOfficeId();
+    if (CONSOLE_ROLES.includes(role)) {
+      if (consoleNameTaken(name)) throw new Error('Someone who signs in to the console already uses that name.');
+      pwHash = hashPassword(checkPassword(b.password));
+    }
+    const badge = (b.badge_barcode || randomBadge()).toUpperCase();
     const info = db
-      .prepare('INSERT INTO users (name, role, badge_barcode, office_id) VALUES (?, ?, ?, ?)')
-      .run(b.name, b.role === 'admin' ? 'admin' : 'tech', badge, office);
+      .prepare('INSERT INTO users (name, role, badge_barcode, office_id, password_hash) VALUES (?, ?, ?, ?, ?)')
+      .run(name, role, badge, office, pwHash);
     res.status(201).json(db.prepare(`${USER_COLS} WHERE u.id = ?`).get(info.lastInsertRowid));
   } catch (err) {
     res.status(400).json({ error: cleanDbError(err) });
@@ -906,17 +1125,64 @@ app.post('/api/users', (req, res) => {
 });
 
 app.patch('/api/users/:id', (req, res) => {
-  const b = req.body || {};
+  const b = { ...(req.body || {}) };
+  const id = Number(req.params.id);
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  if (!target) return res.status(404).json({ error: 'User not found' });
   const fields = ['name', 'role', 'badge_barcode', 'active', 'office_id'];
   if ('office_id' in b && !officeExists(Number(b.office_id))) return res.status(400).json({ error: 'Unknown office' });
-  if ('role' in b && !['admin', 'tech'].includes(b.role)) return res.status(400).json({ error: 'Unknown role' });
+  if ('role' in b && !ROLES.includes(b.role)) return res.status(400).json({ error: 'Unknown role' });
+  if ('active' in b) b.active = b.active ? 1 : 0;
+  if ('name' in b) {
+    b.name = String(b.name || '').trim();
+    if (!b.name) return res.status(400).json({ error: 'Name is required' });
+  }
+  if ('badge_barcode' in b) b.badge_barcode = b.badge_barcode ? String(b.badge_barcode).trim().toUpperCase() : null;
+  const newRole = 'role' in b ? b.role : target.role;
+  if (isManager(req)) {
+    if (target.role !== 'tech' || newRole !== 'tech') return res.status(403).json({ error: 'Office managers can edit techs only.' });
+    if (multiOffice() && target.office_id !== req.user.office_id) return res.status(403).json({ error: 'That tech is at another office.' });
+    if ('office_id' in b && Number(b.office_id) !== req.user.office_id && multiOffice()) {
+      return res.status(403).json({ error: 'You can only keep techs at your own office.' });
+    }
+  }
+  const leavingAdmin = target.role === 'admin' && target.active && (newRole !== 'admin' || ('active' in b && !b.active));
+  if (id === req.user.id && (newRole !== target.role || ('active' in b && !b.active))) {
+    return res.status(400).json({ error: "You can't change your own role or deactivate yourself." });
+  }
+  if (leavingAdmin && target.password_hash && activeAdminCount(id) === 0) {
+    return res.status(400).json({ error: 'Allokis needs at least one active admin who can sign in.' });
+  }
+  const nextName = 'name' in b ? b.name : target.name;
+  if (CONSOLE_ROLES.includes(newRole) && consoleNameTaken(nextName, id)) {
+    return res.status(400).json({ error: 'Someone who signs in to the console already uses that name.' });
+  }
   const sets = [];
-  const params = { id: req.params.id };
+  const params = { id };
   for (const f of fields) if (f in b) { sets.push(`${f} = @${f}`); params[f] = b[f]; }
+  // Becoming a tech removes console access entirely.
+  if (newRole === 'tech' && target.role !== 'tech') sets.push('password_hash = NULL', 'recovery_hash = NULL');
   if (!sets.length) return res.status(400).json({ error: 'Nothing to update' });
   try {
     db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = @id`).run(params);
-    res.json(db.prepare(`${USER_COLS} WHERE u.id = ?`).get(req.params.id));
+    if (newRole !== target.role || ('active' in b && !b.active)) endSessions(id);
+    res.json(db.prepare(`${USER_COLS} WHERE u.id = ?`).get(id));
+  } catch (err) {
+    res.status(400).json({ error: cleanDbError(err) });
+  }
+});
+
+// Admins set (or reset) the console password for an admin or office manager.
+app.post('/api/users/:id/password', requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  if (!target) return res.status(404).json({ error: 'User not found' });
+  if (!CONSOLE_ROLES.includes(target.role)) return res.status(400).json({ error: 'Techs use their badge and have no password. Make them an admin or office manager first.' });
+  if (id === req.user.id) return res.status(400).json({ error: 'Change your own password under Account & security.' });
+  try {
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(checkPassword((req.body || {}).password)), id);
+    endSessions(id);
+    res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ error: cleanDbError(err) });
   }
@@ -994,7 +1260,7 @@ app.get('/api/offices', (req, res) => {
   ).all();
   res.json({ enabled: multiOffice(), offices: rows });
 });
-app.post('/api/offices', (req, res) => {
+app.post('/api/offices', requireAdmin, (req, res) => {
   let o;
   try { o = cleanOffice(req.body || {}); } catch (e) { return res.status(400).json({ error: e.message }); }
   if (!o.name) return res.status(400).json({ error: 'Office name is required' });
@@ -1004,7 +1270,7 @@ app.post('/api/offices', (req, res) => {
     res.status(201).json(db.prepare('SELECT * FROM offices WHERE id = ?').get(info.lastInsertRowid));
   } catch (err) { res.status(400).json({ error: cleanDbError(err) }); }
 });
-app.patch('/api/offices/:id', (req, res) => {
+app.patch('/api/offices/:id', requireAdmin, (req, res) => {
   const id = Number(req.params.id);
   const cur = db.prepare('SELECT * FROM offices WHERE id = ?').get(id);
   if (!cur) return res.status(404).json({ error: 'Office not found' });
@@ -1025,6 +1291,257 @@ app.patch('/api/offices/:id', (req, res) => {
     run();
     res.json(db.prepare('SELECT * FROM offices WHERE id = ?').get(id));
   } catch (err) { res.status(400).json({ error: cleanDbError(err) }); }
+});
+
+// --- kiosks (pairing management) -------------------------------------------
+// Admins see every kiosk; office managers see and pair their own office's.
+
+function kioskRows(req) {
+  const mine = isManager(req) && multiOffice();
+  return db.prepare(
+    `SELECT k.id, k.name, k.office_id, o.name AS office, k.created_at, k.paired_at, k.last_seen_at,
+            k.pair_expires_at, (k.token_hash IS NOT NULL) AS paired, u.name AS created_by_name
+     FROM kiosks k LEFT JOIN offices o ON o.id = k.office_id LEFT JOIN users u ON u.id = k.created_by
+     WHERE k.revoked_at IS NULL ${mine ? 'AND k.office_id = @office' : ''}
+     ORDER BY k.name COLLATE NOCASE`
+  ).all(mine ? { office: req.user.office_id } : {}).map((k) => ({
+    ...k,
+    paired: !!k.paired,
+    code_active: !!(k.pair_expires_at && k.pair_expires_at > Date.now()),
+  }));
+}
+function kioskForReq(req, id) {
+  const k = db.prepare('SELECT * FROM kiosks WHERE id = ? AND revoked_at IS NULL').get(id);
+  if (!k) return null;
+  if (isManager(req) && multiOffice() && k.office_id !== req.user.office_id) return null;
+  return k;
+}
+function newPairCode(kioskId) {
+  const code = generatePairCode();
+  db.prepare('UPDATE kiosks SET pair_code_hash = ?, pair_expires_at = ? WHERE id = ?')
+    .run(sha256(normPairCode(code)), Date.now() + PAIR_CODE_MS, kioskId);
+  return code;
+}
+
+app.get('/api/kiosks', (req, res) => {
+  res.json({ allow_unpaired: allowUnpaired(), kiosks: kioskRows(req) });
+});
+// Create a kiosk and get a pairing code to type on the kiosk device.
+app.post('/api/kiosks', (req, res) => {
+  const b = req.body || {};
+  const name = String(b.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'Give the kiosk a name, like "Main stock room".' });
+  if (name.length > 80) return res.status(400).json({ error: 'That name is too long' });
+  let office = null;
+  if (multiOffice()) {
+    if (isManager(req)) office = req.user.office_id;
+    else if (b.office_id && officeExists(Number(b.office_id))) office = Number(b.office_id);
+  }
+  try {
+    const info = db.prepare('INSERT INTO kiosks (name, office_id, created_by) VALUES (?, ?, ?)').run(name, office, req.user.id);
+    const id = Number(info.lastInsertRowid);
+    const code = newPairCode(id);
+    res.status(201).json({ id, name, code, expires_in_minutes: PAIR_CODE_MS / 60000 });
+  } catch (err) { res.status(400).json({ error: cleanDbError(err) }); }
+});
+// A fresh code for an existing kiosk (re-pair a replaced laptop, or a code that expired).
+// The old device stops working once the new code is used.
+app.post('/api/kiosks/:id/code', (req, res) => {
+  const k = kioskForReq(req, Number(req.params.id));
+  if (!k) return res.status(404).json({ error: 'Kiosk not found' });
+  res.json({ id: k.id, name: k.name, code: newPairCode(k.id), expires_in_minutes: PAIR_CODE_MS / 60000 });
+});
+app.patch('/api/kiosks/:id', (req, res) => {
+  const k = kioskForReq(req, Number(req.params.id));
+  if (!k) return res.status(404).json({ error: 'Kiosk not found' });
+  const b = req.body || {};
+  const sets = []; const p = { id: k.id };
+  if ('name' in b) {
+    const name = String(b.name || '').trim();
+    if (!name || name.length > 80) return res.status(400).json({ error: 'Enter a kiosk name' });
+    sets.push('name = @name'); p.name = name;
+  }
+  if ('office_id' in b && !isManager(req)) {
+    if (b.office_id != null && b.office_id !== '' && !officeExists(Number(b.office_id))) return res.status(400).json({ error: 'Unknown office' });
+    sets.push('office_id = @office_id'); p.office_id = b.office_id ? Number(b.office_id) : null;
+  }
+  if (!sets.length) return res.status(400).json({ error: 'Nothing to update' });
+  db.prepare(`UPDATE kiosks SET ${sets.join(', ')} WHERE id = @id`).run(p);
+  res.json({ ok: true });
+});
+// Unpair: the device stops working at once and needs a new code to come back.
+app.post('/api/kiosks/:id/revoke', (req, res) => {
+  const k = kioskForReq(req, Number(req.params.id));
+  if (!k) return res.status(404).json({ error: 'Kiosk not found' });
+  db.prepare("UPDATE kiosks SET revoked_at = datetime('now'), token_hash = NULL, pair_code_hash = NULL, pair_expires_at = NULL WHERE id = ?").run(k.id);
+  res.json({ ok: true });
+});
+
+// --- stock counts (stocktake) -------------------------------------------------
+// Start a count for one office (everything, one category, or one room), enter
+// what's actually on the shelf, review the differences, and apply them as
+// adjustments in one go. Each line remembers what Allokis expected at the
+// moment it was counted, so kiosk scans during a long count don't skew it:
+// applying sets on hand to (on hand now) + (counted - expected).
+
+function countForReq(req, id) {
+  const c = db.prepare('SELECT * FROM stock_counts WHERE id = ?').get(id);
+  if (!c) return null;
+  if (isManager(req) && multiOffice() && c.office_id !== req.user.office_id) return null;
+  return c;
+}
+function countSummary(c) {
+  if (!c) return null;
+  const t = db.prepare(
+    `SELECT COUNT(*) AS lines, SUM(CASE WHEN counted IS NOT NULL THEN 1 ELSE 0 END) AS counted,
+            SUM(CASE WHEN counted IS NOT NULL AND ROUND(counted - expected, 2) != 0 THEN 1 ELSE 0 END) AS differences
+     FROM stock_count_lines WHERE count_id = ?`
+  ).get(c.id);
+  const who = (id) => (id ? (db.prepare('SELECT name FROM users WHERE id = ?').get(id) || {}).name || null : null);
+  const office = c.office_id ? (db.prepare('SELECT name FROM offices WHERE id = ?').get(c.office_id) || {}).name : null;
+  return {
+    ...c, office, created_by_name: who(c.created_by), closed_by_name: who(c.closed_by),
+    lines: t.lines || 0, counted: t.counted || 0, differences: t.differences || 0,
+  };
+}
+function countLines(c) {
+  return db.prepare(
+    `SELECT l.item_id, l.expected, l.counted, l.counted_at, cu.name AS counted_by_name,
+            i.name, i.brand, i.barcode, i.image_url, i.track_by, i.weight_unit, i.pack_size, i.active,
+            un.name AS unit, cat.name AS category, loc.name AS location,
+            COALESCE(s.quantity, 0) AS on_hand
+     FROM stock_count_lines l
+     JOIN items i ON i.id = l.item_id
+     LEFT JOIN item_stock s ON s.item_id = l.item_id AND s.office_id = @office
+     LEFT JOIN units un ON un.id = i.unit_id
+     LEFT JOIN categories cat ON cat.id = i.category_id
+     LEFT JOIN locations loc ON loc.id = s.location_id
+     LEFT JOIN users cu ON cu.id = l.counted_by
+     WHERE l.count_id = @id
+     ORDER BY (loc.name IS NULL), loc.name COLLATE NOCASE, i.name COLLATE NOCASE`
+  ).all({ id: c.id, office: c.office_id });
+}
+
+app.get('/api/counts', (req, res) => {
+  const office = officeFor(req, true);
+  const open = db.prepare("SELECT * FROM stock_counts WHERE office_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1").get(office);
+  const history = db.prepare("SELECT * FROM stock_counts WHERE office_id = ? AND status != 'open' ORDER BY id DESC LIMIT 15").all(office);
+  res.json({
+    office_id: office,
+    open: open ? { ...countSummary(open), items: countLines(open) } : null,
+    history: history.map(countSummary),
+  });
+});
+
+app.post('/api/counts', (req, res) => {
+  const b = req.body || {};
+  const office = officeFor(req, true);
+  if (db.prepare("SELECT 1 FROM stock_counts WHERE office_id = ? AND status = 'open'").get(office)) {
+    return res.status(400).json({ error: 'A count is already open for this office. Finish or cancel it first.' });
+  }
+  const cat = b.category_id ? db.prepare('SELECT id, name FROM categories WHERE id = ?').get(Number(b.category_id)) : null;
+  const loc = b.location_id ? db.prepare('SELECT id, name FROM locations WHERE id = ? AND office_id = ?').get(Number(b.location_id), office) : null;
+  if (b.category_id && !cat) return res.status(400).json({ error: 'Unknown category' });
+  if (b.location_id && !loc) return res.status(400).json({ error: 'Unknown room for this office' });
+  const scope = [cat ? 'Category: ' + cat.name : '', loc ? 'Room: ' + loc.name : ''].filter(Boolean).join(', ') || 'All items';
+  const note = String(b.note || '').trim().slice(0, 300) || null;
+  try {
+    const id = db.transaction(() => {
+      const info = db.prepare(
+        'INSERT INTO stock_counts (office_id, scope, category_id, location_id, note, created_by) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(office, scope, cat ? cat.id : null, loc ? loc.id : null, note, req.user.id);
+      const cid = Number(info.lastInsertRowid);
+      const where = ['i.active = 1'];
+      const p = { cid, office };
+      if (cat) { where.push('i.category_id = @cat'); p.cat = cat.id; }
+      if (loc) { where.push('s.location_id = @loc'); p.loc = loc.id; }
+      const n = db.prepare(
+        `INSERT INTO stock_count_lines (count_id, item_id)
+         SELECT @cid, i.id FROM items i LEFT JOIN item_stock s ON s.item_id = i.id AND s.office_id = @office
+         WHERE ${where.join(' AND ')}`
+      ).run(p).changes;
+      if (!n) throw new Error('No active items match. Pick a different category or room.');
+      return cid;
+    })();
+    const c = db.prepare('SELECT * FROM stock_counts WHERE id = ?').get(id);
+    res.status(201).json({ ...countSummary(c), items: countLines(c) });
+  } catch (err) { res.status(400).json({ error: cleanDbError(err) }); }
+});
+
+// Record (or clear, with counted: null) the count for one item. Sending no
+// `counted` just adds the item to the count (a scanned item outside the scope).
+app.put('/api/counts/:id/lines/:itemId', (req, res) => {
+  const c = countForReq(req, Number(req.params.id));
+  if (!c) return res.status(404).json({ error: 'Count not found' });
+  if (c.status !== 'open') return res.status(400).json({ error: 'This count is closed' });
+  const item = db.prepare('SELECT * FROM items WHERE id = ?').get(Number(req.params.itemId));
+  if (!item) return res.status(404).json({ error: 'Item not found' });
+  const b = req.body || {};
+  try {
+    db.prepare('INSERT OR IGNORE INTO stock_count_lines (count_id, item_id) VALUES (?, ?)').run(c.id, item.id);
+    if ('counted' in b) {
+      if (b.counted === null || b.counted === '') {
+        db.prepare('UPDATE stock_count_lines SET counted = NULL, expected = NULL, counted_at = NULL, counted_by = NULL WHERE count_id = ? AND item_id = ?')
+          .run(c.id, item.id);
+      } else {
+        const n = cleanAmount(item, b.counted, true);
+        ensureStock(item.id, c.office_id);
+        const onHand = db.prepare('SELECT quantity FROM item_stock WHERE item_id = ? AND office_id = ?').get(item.id, c.office_id).quantity;
+        db.prepare(
+          "UPDATE stock_count_lines SET counted = ?, expected = ?, counted_at = datetime('now'), counted_by = ? WHERE count_id = ? AND item_id = ?"
+        ).run(n, onHand, req.user.id, c.id, item.id);
+      }
+    }
+    const line = countLines(c).find((l) => l.item_id === item.id);
+    res.json({ line, summary: countSummary(c) });
+  } catch (err) { res.status(400).json({ error: cleanDbError(err) }); }
+});
+
+const applyCount = db.transaction((c, userId, note) => {
+  const lines = db.prepare('SELECT * FROM stock_count_lines WHERE count_id = ? AND counted IS NOT NULL').all(c.id);
+  const ins = db.prepare(
+    "INSERT INTO transactions (item_id, user_id, office_id, type, quantity, note, unit_label) VALUES (?, ?, ?, 'adjustment', ?, ?, ?)"
+  );
+  let adjusted = 0;
+  for (const l of lines) {
+    const item = db.prepare('SELECT * FROM items WHERE id = ?').get(l.item_id);
+    if (!item) continue;
+    const diff = round2(l.counted - l.expected);
+    if (diff === 0) continue;
+    ensureStock(item.id, c.office_id);
+    const now = db.prepare('SELECT quantity FROM item_stock WHERE item_id = ? AND office_id = ?').get(item.id, c.office_id).quantity;
+    let next = Math.max(0, round2(now + diff));
+    if (!isWeighed(item)) next = Math.round(next);
+    db.prepare('UPDATE item_stock SET quantity = ? WHERE item_id = ? AND office_id = ?').run(next, item.id, c.office_id);
+    syncItemTotal(item.id);
+    const sign = diff > 0 ? '+' : '';
+    ins.run(item.id, userId, c.office_id, next,
+      `Stock count #${c.id}: counted ${fmtAmount(item, l.counted)}, expected ${fmtAmount(item, l.expected)} (${sign}${fmtAmount(item, diff)}).` +
+      (note ? ' ' + note : ''), unitLabelFor(item));
+    adjusted++;
+  }
+  db.prepare("UPDATE stock_counts SET status = 'applied', closed_by = ?, closed_at = datetime('now'), adjusted = ? WHERE id = ?")
+    .run(userId, adjusted, c.id);
+  return { adjusted, counted: lines.length };
+});
+app.post('/api/counts/:id/apply', (req, res) => {
+  const c = countForReq(req, Number(req.params.id));
+  if (!c) return res.status(404).json({ error: 'Count not found' });
+  if (c.status !== 'open') return res.status(400).json({ error: 'This count is already closed' });
+  const note = String((req.body || {}).note || '').trim().slice(0, 300);
+  if (!db.prepare('SELECT 1 FROM stock_count_lines WHERE count_id = ? AND counted IS NOT NULL').get(c.id)) {
+    return res.status(400).json({ error: 'Nothing has been counted yet.' });
+  }
+  try {
+    res.json(applyCount(c, req.user.id, note));
+  } catch (err) { res.status(400).json({ error: cleanDbError(err) }); }
+});
+app.post('/api/counts/:id/cancel', (req, res) => {
+  const c = countForReq(req, Number(req.params.id));
+  if (!c) return res.status(404).json({ error: 'Count not found' });
+  if (c.status !== 'open') return res.status(400).json({ error: 'This count is already closed' });
+  db.prepare("UPDATE stock_counts SET status = 'cancelled', closed_by = ?, closed_at = datetime('now') WHERE id = ?").run(req.user.id, c.id);
+  res.json({ ok: true });
 });
 
 // --- dashboard -------------------------------------------------------------
@@ -1088,7 +1605,7 @@ app.get('/api/settings', (req, res) => {
   out.has_barcode_api_key = !!getSetting('barcode_api_key', '');
   res.json(out);
 });
-app.put('/api/settings', (req, res) => {
+app.put('/api/settings', requireAdmin, (req, res) => {
   const b = req.body || {};
   const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
   for (const [k, v] of Object.entries(b)) {
@@ -1103,7 +1620,7 @@ app.put('/api/settings', (req, res) => {
     if (k === 'theme_default' && !['light', 'dark'].includes(val)) {
       return res.status(400).json({ error: 'Theme must be light or dark.' });
     }
-    if ((k === 'multi_office_enabled' || k === 'label_show_name') && !['0', '1'].includes(val)) {
+    if ((k === 'multi_office_enabled' || k === 'label_show_name' || k === 'kiosk_allow_unpaired') && !['0', '1'].includes(val)) {
       return res.status(400).json({ error: 'Invalid on/off value.' });
     }
     if (k === 'label_size' && !LABEL_SIZES.includes(val)) {
@@ -1142,7 +1659,8 @@ function reportRows(fromIso, toIso, office) {
        LEFT JOIN categories c ON c.id = i.category_id
        LEFT JOIN users u ON u.id = t.user_id
        LEFT JOIN offices o ON o.id = t.office_id
-       WHERE t.created_at >= @start AND t.created_at < @end ${byOffice ? 'AND t.office_id = @office' : ''}
+       WHERE t.created_at >= @start AND t.created_at < @end AND t.undone_at IS NULL
+         ${byOffice ? 'AND t.office_id = @office' : ''}
        ORDER BY t.created_at ASC, t.id ASC`
     )
     .all(byOffice ? { start, end, office } : { start, end });

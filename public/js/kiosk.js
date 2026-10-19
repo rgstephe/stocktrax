@@ -7,6 +7,7 @@ let idleTimer = null;
 const IDLE_MS = 45000;           // auto sign-out after 45s of no scans
 
 const idleView = document.getElementById('idle');
+const pairView = document.getElementById('pair');
 const sessionView = document.getElementById('session');
 const techName = document.getElementById('techName');
 const sessionList = document.getElementById('sessionList');
@@ -24,14 +25,29 @@ const pinnedOffice = (() => {
 })();
 let multiOffice = false;
 let kioskOffice = null;          // { id, name } when pinned
+let pairing = false;             // true while the "Pair this kiosk" screen shows
 const officeTag = document.getElementById('kioskOffice');
-fetch('/api/branding').then((r) => r.json()).then(async (b) => {
+
+// Start-up: is this browser a paired kiosk? A kiosk paired to an office uses
+// that office; otherwise the ?office= link (if any), otherwise each tech's
+// home office.
+async function boot() {
+  let b = {};
+  let st = { paired: false, allow_unpaired: true };
+  try { b = await api.get('/api/branding'); } catch (e) { /* keep defaults */ }
+  try { st = await api.get('/api/kiosk/status'); } catch (e) { /* offline: try scanning anyway */ }
   multiOffice = !!b.multi_office;
-  if (multiOffice && pinnedOffice) {
+  kioskOffice = null;
+  if (st.paired && st.kiosk && st.kiosk.office) {
+    kioskOffice = st.kiosk.office;
+  } else if (multiOffice && pinnedOffice && (st.paired || st.allow_unpaired || st.console_session)) {
     try { kioskOffice = await api.get('/api/kiosk/office/' + pinnedOffice); } catch (e) { kioskOffice = null; }
   }
   showOfficeTag();
-}).catch(() => {});
+  if (!st.paired && !st.allow_unpaired && !st.console_session) showPair();
+  else showSession(false);
+}
+boot();
 function activeOfficeId() {
   if (!multiOffice) return undefined;
   if (kioskOffice) return kioskOffice.id;
@@ -52,7 +68,7 @@ let buffer = '';
 let lastKey = 0;
 
 document.addEventListener('keydown', (e) => {
-  if (weighState) return; // the weight box handles its own keys
+  if (weighState || findState || pairing) return; // those screens handle their own keys
   const now = Date.now();
   // If a big gap between keys, assume a fresh scan (a human typing is slower,
   // but this page has no other inputs so buffering is safe).
@@ -79,6 +95,16 @@ async function handleScan(code) {
   }
 }
 
+// Any kiosk call can come back "not paired" (an admin unpaired this kiosk).
+function checkUnpaired(err) {
+  if (err && err.code === 'KIOSK_UNPAIRED') {
+    signOut();
+    showPair();
+    return true;
+  }
+  return false;
+}
+
 async function loginByBadge(code) {
   try {
     const user = await api.get('/api/users/badge/' + encodeURIComponent(code));
@@ -90,7 +116,8 @@ async function loginByBadge(code) {
     showSession(true);
     toast('Welcome, ' + user.name);
   } catch (err) {
-    toast('Badge not recognized', true);
+    if (checkUnpaired(err)) return;
+    toast(err.status === 429 ? err.message : 'Badge not recognized', true);
   }
 }
 
@@ -100,9 +127,16 @@ async function scanItem(code) {
     const oid = activeOfficeId();
     item = await api.get('/api/items/barcode/' + encodeURIComponent(code) + (oid ? '?office_id=' + oid : ''));
   } catch (err) {
-    toast('Item not in catalog. See an admin to add it.', true);
+    if (checkUnpaired(err)) return;
+    toast('Item not in catalog. Try "Find it by name", or see an admin to add it.', true);
     return;
   }
+  await recordItem(item);
+}
+
+// Take or return one scanned (or found) item.
+async function recordItem(item) {
+  if (!currentUser) return;
   // Weighed items (e.g. bait by the pound): ask how much. Counted items are 1 per scan.
   let amount = 1;
   const weighed = item.track_by === 'weight';
@@ -122,6 +156,7 @@ async function scanItem(code) {
     toast((mode === 'checkout' ? 'Took ' : 'Returned ') +
       (weighed ? fmtNum(amount) + ' ' + unitOf(item) + ' of ' : '') + item.name);
   } catch (err) {
+    if (checkUnpaired(err)) return;
     toast(err.message, true);
   }
 }
@@ -157,7 +192,8 @@ function askWeight(item) {
     weighBox.hidden = false;
     clearTimeout(idleTimer); // don't sign the tech out while they weigh
     armWeighTimeout();
-    setTimeout(() => weighInput.focus(), 0);
+    weighInput.focus();
+    setTimeout(() => { if (weighState) weighInput.focus(); }, 0);
   });
 }
 function armWeighTimeout() {
@@ -229,12 +265,14 @@ weighBox.addEventListener('mousedown', (e) => {
 });
 
 // ---- session list ---------------------------------------------------------
+// Each row has an Undo button (for a double scan or the wrong item). Undo puts
+// the stock back; the scan stays in the admin's activity log marked "Undone".
 function addSessionRow(item, txMode, result, amount) {
   const li = document.createElement('li');
   const weighed = item.track_by === 'weight';
   const shown = weighed ? fmtNum(amount) + ' ' + unitOf(item) : String(amount || 1);
   const sign = (txMode === 'checkout' ? '−' : '+') + shown;
-  const onHand = weighed ? fmtNum(result.quantity) + ' ' + unitOf(item) : result.quantity;
+  const onHandText = (q) => (weighed ? fmtNum(q) + ' ' + unitOf(item) : String(q));
   const where = item.location ? ' · ' + escapeHtml(item.location) : '';
   li.innerHTML =
     (item.image_url
@@ -243,11 +281,154 @@ function addSessionRow(item, txMode, result, amount) {
     '<div class="meta">' +
       '<div class="nm">' + escapeHtml(item.name) + '</div>' +
       '<div class="sub">' + (txMode === 'checkout' ? 'Taken' : 'Returned') +
-        ' · now ' + escapeHtml(onHand) + ' on hand' + where + '</div>' +
+        ' · now ' + escapeHtml(onHandText(result.quantity)) + ' on hand' + where + '</div>' +
     '</div>' +
-    '<div class="amt ' + (txMode === 'checkout' ? 'take' : 'return') + '">' + escapeHtml(sign) + '</div>';
+    '<div class="amt ' + (txMode === 'checkout' ? 'take' : 'return') + '">' + escapeHtml(sign) + '</div>' +
+    (result.transaction_id ? '<button class="undo-btn" type="button">Undo</button>' : '');
+  const btn = li.querySelector('.undo-btn');
+  if (btn) {
+    btn.addEventListener('click', async () => {
+      btn.blur();
+      resetIdle();
+      if (!currentUser) return;
+      btn.disabled = true;
+      try {
+        const r = await api.post('/api/kiosk/undo', { transaction_id: result.transaction_id, user_id: currentUser.id });
+        li.classList.add('undone');
+        li.querySelector('.sub').innerHTML = (txMode === 'checkout' ? 'Taken' : 'Returned') +
+          ', then undone · now ' + escapeHtml(onHandText(r.quantity)) + ' on hand' + where;
+        li.querySelector('.amt').textContent = 'Undone';
+        btn.remove();
+        toast('Undone: ' + item.name);
+      } catch (err) {
+        if (checkUnpaired(err)) return;
+        btn.disabled = false;
+        toast(err.message, true);
+      }
+    });
+  }
   sessionList.prepend(li);
 }
+
+// ---- "Can't scan it?" find by name ------------------------------------------
+const findBox = document.getElementById('findBox');
+const findInput = document.getElementById('findInput');
+const findList = document.getElementById('findList');
+let findState = null;  // { results, timer, seq }
+
+document.getElementById('findBtn').addEventListener('click', (e) => { e.currentTarget.blur(); openFind(); });
+function openFind() {
+  if (!currentUser || weighState) return;
+  findState = { results: [], timer: null, seq: 0 };
+  findInput.value = '';
+  findList.innerHTML = '<li class="find-empty">Start typing to search.</li>';
+  findBox.hidden = false;
+  resetIdle();
+  findInput.focus();
+}
+function closeFind() {
+  if (!findState) return;
+  clearTimeout(findState.timer);
+  findState = null;
+  findBox.hidden = true;
+  findInput.blur();
+}
+async function runFind() {
+  if (!findState) return;
+  const q = findInput.value.trim();
+  const seq = ++findState.seq;
+  if (q.length < 2) {
+    findState.results = [];
+    findList.innerHTML = '<li class="find-empty">' + (q ? 'Keep typing…' : 'Start typing to search.') + '</li>';
+    return;
+  }
+  let rows;
+  try {
+    const oid = activeOfficeId();
+    rows = await api.get('/api/kiosk/items/search?q=' + encodeURIComponent(q) + (oid ? '&office_id=' + oid : ''));
+  } catch (err) {
+    if (checkUnpaired(err)) return;
+    findList.innerHTML = '<li class="find-empty">' + escapeHtml(err.message) + '</li>';
+    return;
+  }
+  if (!findState || seq !== findState.seq) return; // a newer search is on its way
+  findState.results = rows;
+  findList.innerHTML = rows.length
+    ? rows.map((it, i) => {
+        const weighed = it.track_by === 'weight';
+        const oh = weighed ? fmtNum(it.quantity) + ' ' + unitOf(it) : String(it.quantity);
+        return '<li><button type="button" class="find-item' + (i === 0 ? ' first' : '') + '" data-i="' + i + '">' +
+          (it.image_url ? '<img class="thumb" src="' + escapeAttr(it.image_url) + '" alt="">' : '<div class="thumb"></div>') +
+          '<span class="meta"><span class="nm">' + escapeHtml(it.name) + '</span>' +
+          '<span class="sub">' + escapeHtml([it.brand, oh + ' on hand', it.location].filter(Boolean).join(' · ')) + '</span></span>' +
+          '</button></li>';
+      }).join('')
+    : '<li class="find-empty">No items match. Check the spelling, or see an admin.</li>';
+}
+function pickFound(i) {
+  const item = findState && findState.results[i];
+  if (!item) return;
+  closeFind();
+  resetIdle();
+  recordItem(item);
+}
+findInput.addEventListener('input', () => {
+  if (!findState) return;
+  resetIdle();
+  clearTimeout(findState.timer);
+  findState.timer = setTimeout(runFind, 200);
+});
+findInput.addEventListener('keydown', async (e) => {
+  if (!findState) return;
+  e.stopPropagation();
+  if (e.key === 'Escape') { e.preventDefault(); closeFind(); return; }
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    clearTimeout(findState.timer);
+    await runFind();
+    if (!findState) return;
+    if (findState.results.length) return pickFound(0);
+    // Nothing by name: it might be a barcode typed by hand (or the scanner).
+    const v = findInput.value.trim();
+    if (v) { closeFind(); scanItem(v); }
+  }
+});
+findList.addEventListener('click', (e) => {
+  const b = e.target.closest('button.find-item');
+  if (b) pickFound(Number(b.dataset.i));
+});
+document.getElementById('findCancel').addEventListener('click', closeFind);
+
+// ---- pairing ------------------------------------------------------------------
+function showPair() {
+  pairing = true;
+  sessionView.style.display = 'none';
+  idleView.style.display = 'none';
+  pairView.style.display = 'block';
+  document.getElementById('pairErr').textContent = '';
+  setTimeout(() => document.getElementById('pairCode').focus(), 0);
+}
+document.getElementById('pairForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const input = document.getElementById('pairCode');
+  const err = document.getElementById('pairErr');
+  const btn = document.getElementById('pairBtn');
+  err.textContent = '';
+  btn.disabled = true;
+  try {
+    const r = await api.post('/api/kiosk/pair', { code: input.value });
+    input.value = '';
+    pairing = false;
+    pairView.style.display = 'none';
+    toast('Paired as "' + r.name + '"');
+    await boot();
+  } catch (ex) {
+    err.textContent = ex.message;
+    input.select();
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 // ---- mode toggle ----------------------------------------------------------
 modeToggle.addEventListener('click', (e) => {
@@ -269,12 +450,14 @@ function setMode(m) {
 document.getElementById('doneBtn').addEventListener('click', signOut);
 function signOut() {
   closeWeigh(null);
+  closeFind();
   currentUser = null;
   showOfficeTag();
   showSession(false);
   clearTimeout(idleTimer);
 }
 function showSession(on) {
+  if (pairing) return;
   sessionView.style.display = on ? 'flex' : 'none';
   idleView.style.display = on ? 'none' : 'block';
 }
@@ -295,6 +478,7 @@ if (camBtn) {
     // supported check is best-effort; keep the button (it explains itself on tap)
   }
   camBtn.addEventListener('click', () => {
+    if (pairing) return;
     Scanner.scan((code) => { handleScan(code); }, { title: 'Scan your badge barcode' });
   });
 }

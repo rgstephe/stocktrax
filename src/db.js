@@ -190,6 +190,38 @@ if (needLocRebuild || needTxRebuild) {
 // v0.8.0: each movement remembers the weight unit it was recorded in (NULL for
 // counted items), so history stays readable if an item later switches.
 ensureColumn('transactions', 'unit_label', 'TEXT');
+// v0.9.0: a kiosk scan can be undone. The row stays in the log, flagged.
+ensureColumn('transactions', 'undone_at', 'TEXT');
+ensureColumn('transactions', 'undone_by', 'INTEGER');
+
+// v0.9.0: the "manager" role (console login limited to one office). SQLite
+// can't change a CHECK constraint in place, so older users tables are rebuilt
+// with the same create-copy-drop-rename procedure used above.
+if (!/'manager'/.test(tableSql('users'))) {
+  const have = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  const cols = ['id', 'name', 'role', 'badge_barcode', 'pin', 'password_hash', 'recovery_hash', 'office_id', 'active', 'created_at']
+    .filter((c) => have.includes(c));
+  db.pragma('foreign_keys = OFF');
+  db.transaction(() => {
+    db.exec(`CREATE TABLE users_new (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      name          TEXT NOT NULL,
+      role          TEXT NOT NULL DEFAULT 'tech' CHECK (role IN ('admin','manager','tech')),
+      badge_barcode TEXT UNIQUE,
+      pin           TEXT,
+      password_hash TEXT,
+      recovery_hash TEXT,
+      office_id     INTEGER REFERENCES offices(id) ON DELETE SET NULL,
+      active        INTEGER NOT NULL DEFAULT 1,
+      created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+    )`);
+    db.exec(`INSERT INTO users_new (${cols.join(', ')}) SELECT ${cols.join(', ')} FROM users`);
+    db.exec('DROP TABLE users');
+    db.exec('ALTER TABLE users_new RENAME TO users');
+  })();
+  db.pragma('foreign_keys = ON');
+  console.log('[migrate] Added the office manager role.');
+}
 
 // Indexes that reference columns added above (so they come after migration).
 db.exec(`
@@ -198,7 +230,9 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_tx_created ON transactions(created_at);
   CREATE INDEX IF NOT EXISTS idx_tx_office ON transactions(office_id);
   CREATE INDEX IF NOT EXISTS idx_stock_office ON item_stock(office_id);
+  CREATE INDEX IF NOT EXISTS idx_count_office ON stock_counts(office_id, status);
 `);
+seedSetting.run('kiosk_allow_unpaired', '0');
 
 // Anything not yet attached to an office belongs to the main office.
 db.prepare('UPDATE users SET office_id = ? WHERE office_id IS NULL').run(MAIN_OFFICE_ID);
