@@ -219,6 +219,7 @@ function rcvSetTracking(item) {
   document.getElementById('rcvTrack').value = known && isWeighed(item) ? 'weight' : 'count';
   document.getElementById('rcvWeightUnit').value = known ? wUnit(item) : 'lb';
   document.getElementById('rcvPackSize').value = known && item.pack_size ? item.pack_size : '';
+  document.getElementById('rcvAskQty').checked = known && !!item.ask_quantity;
   ['rcvTrack', 'rcvWeightUnit', 'rcvPackSize'].forEach((id) => { document.getElementById(id).disabled = known; });
   const hint = document.getElementById('rcvTrackHint');
   hint.textContent = known ? 'To change how this item is tracked, use Edit on the Items tab.' : '';
@@ -362,6 +363,7 @@ document.getElementById('rcvSave').addEventListener('click', async () => {
         unit_id: numOrNull('rcvUnit'),
         location_id: numOrNull('rcvLocation'),
         image_url: val('rcvImage') || null,
+        ask_quantity: !s.weight && document.getElementById('rcvAskQty').checked,
         office_id: rcvOffice(),
       });
     } else {
@@ -380,6 +382,7 @@ document.getElementById('rcvSave').addEventListener('click', async () => {
         track_by: tracked.track_by,
         weight_unit: s.weight ? s.unit : null,
         pack_size: s.weight && s.pack > 0 ? s.pack : null,
+        ask_quantity: !s.weight && document.getElementById('rcvAskQty').checked,
       });
       itemId = item.id;
     }
@@ -474,7 +477,7 @@ function renderItems() {
     ? table(['', 'Item', 'Category', 'Location', 'On hand', 'Threshold', 'Barcode', ''],
         shown.map((i) => `<tr class="${i.low ? 'is-low' : ''}" style="${i.active ? '' : 'opacity:.55;'}">
           <td>${i.image_url ? `<img class="thumb-sm" src="${escapeAttr(i.image_url)}">` : '<span class="thumb-sm"></span>'}</td>
-          <td>${escapeHtml(i.name)}${i.low ? ' <span class="pill low">LOW</span>' : ''}${i.active ? '' : ' <span class="pill adjustment">inactive</span>'}<br><small class="src" style="color:var(--muted)">${escapeHtml(i.brand || '')}</small></td>
+          <td>${escapeHtml(i.name)}${i.low ? ' <span class="pill low">LOW</span>' : ''}${i.active ? '' : ' <span class="pill adjustment">inactive</span>'}${i.ask_quantity && !isWeighed(i) ? '<span class="ask-tag" title="The kiosk asks how many after the scan">asks qty</span>' : ''}<br><small class="src" style="color:var(--muted)">${escapeHtml(i.brand || '')}</small></td>
           <td>${escapeHtml(i.category || '')}</td>
           <td>${viewingAll() ? '<span style="color:var(--muted)">-</span>' : escapeHtml(i.location || '')}</td>
           <td class="num">${escapeHtml(amtUnit(i, i.quantity))}${packHint(i, i.quantity) ? `<span class="stock-break">${escapeHtml(packHint(i, i.quantity))}</span>` : ''}${viewingAll() ? stockBreak(i.stock, i) : ''}</td>
@@ -532,6 +535,7 @@ async function editItem(id) {
           <option value="weight"${isWeighed(i) ? ' selected' : ''}>Weight</option></select></div>
         <div class="field weigh-only"><label>Weight unit</label><select id="edWeightUnit">${weightUnitOptions(wUnit(i))}</select></div>
         <div class="field mono weigh-only"><label id="edPackLabel">Weight per package</label><input id="edPackSize" type="number" min="0" step="0.01" value="${i.pack_size || ''}" placeholder="e.g. 16"></div></div>
+      <label class="check-row count-only" style="margin:0 0 12px;"><input type="checkbox" id="edAskQty"${i.ask_quantity ? ' checked' : ''}> <span>Ask how many at the kiosk <small>(techs scan once and type the number instead of scanning each one)</small></span></label>
       <div class="convert-box" id="edConvert" style="display:none;">
         <label class="check-row"><input type="checkbox" id="edConvertChk" checked> <span id="edConvertText"></span></label>
       </div>
@@ -629,6 +633,7 @@ async function saveEdit(id) {
       weight_unit: document.getElementById('edWeightUnit').value,
       pack_size: pack > 0 ? pack : null,
       convert_stock: convert,
+      ask_quantity: !weight && document.getElementById('edAskQty').checked,
       office_id: multi ? Number(document.getElementById('edOffice').value) : undefined,
       name: document.getElementById('edName').value.trim(),
       brand: document.getElementById('edBrand').value.trim() || null,

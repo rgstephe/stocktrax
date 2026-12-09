@@ -95,6 +95,9 @@ CREATE TABLE IF NOT EXISTS items (
   track_by            TEXT NOT NULL DEFAULT 'count' CHECK (track_by IN ('count','weight')),
   weight_unit         TEXT,
   pack_size           REAL,
+  -- 1 = counted item where the kiosk asks "how many?" after the scan
+  -- (glue boards, bait stations) instead of taking 1 per scan.
+  ask_quantity        INTEGER NOT NULL DEFAULT 0,
   active              INTEGER NOT NULL DEFAULT 1,
   created_at          TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at          TEXT NOT NULL DEFAULT (datetime('now'))

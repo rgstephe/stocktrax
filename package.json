@@ -1,6 +1,6 @@
 {
   "name": "allokis",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Self-hosted barcode inventory: scan it in, scan it out, every movement logged per person. Everything accounted for.",
   "license": "AGPL-3.0-or-later",
   "main": "src/server.js",

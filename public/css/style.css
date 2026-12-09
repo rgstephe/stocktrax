@@ -338,6 +338,7 @@ body:not(.multi) .office-only { display: none !important; }
    Items can be tracked by weight (lb, oz, kg, g) instead of by count. */
 .weigh-only { display: none; }
 .tracking-weight .weigh-only { display: block; }
+.tracking-weight .count-only { display: none; }
 .qty-in { display: flex; gap: 8px; }
 .qty-in input { flex: 1; min-width: 0; }
 .qty-in select {
@@ -478,3 +479,6 @@ tr.is-undone .qty { text-decoration: line-through; }
   font-size: 34px; font-weight: 800; letter-spacing: .1em; text-align: center; padding: 18px;
   background: var(--paper); border: 1px dashed var(--line); border-radius: 10px; margin: 6px 0 4px; color: var(--ink);
 }
+
+/* ---- ask how many at the kiosk (v0.9.1) ---- */
+.ask-tag { display: inline-block; margin-left: 6px; font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }

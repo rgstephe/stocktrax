@@ -74,13 +74,13 @@
     </section>
   </div>
 
-  <!-- WEIGH: shown when a tech scans an item tracked by weight -->
+  <!-- AMOUNT: shown when a tech scans an item tracked by weight, or one set to "Ask how many" -->
   <div class="weigh-backdrop" id="weighBox" hidden>
     <div class="weigh-card" role="dialog" aria-modal="true" aria-labelledby="weighQ">
       <img class="weigh-img" id="weighImg" alt="" hidden />
       <div class="weigh-item" id="weighItem"></div>
       <div class="weigh-q" id="weighQ">How much are you taking?</div>
-      <div class="weigh-hint">Weigh it on the scale, then type the amount.</div>
+      <div class="weigh-hint" id="weighHint">Weigh it on the scale, then type the amount.</div>
       <div class="weigh-input-row">
         <input id="weighInput" inputmode="decimal" autocomplete="off" aria-label="Weight" />
         <span class="u" id="weighUnit">lb</span>

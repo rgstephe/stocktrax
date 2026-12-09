@@ -768,9 +768,9 @@ app.post('/api/items', (req, res) => {
     const info = db
       .prepare(
         `INSERT INTO items (barcode, name, brand, category_id, unit_id, location_id, image_url, quantity, low_stock_threshold, notes,
-                            track_by, weight_unit, pack_size)
+                            track_by, weight_unit, pack_size, ask_quantity)
          VALUES (@barcode, @name, @brand, @category_id, @unit_id, @location_id, @image_url, @quantity, @low_stock_threshold, @notes,
-                 @track_by, @weight_unit, @pack_size)`
+                 @track_by, @weight_unit, @pack_size, @ask_quantity)`
       )
       .run({
         barcode: b.barcode || null,
@@ -786,6 +786,7 @@ app.post('/api/items', (req, res) => {
         track_by,
         weight_unit: weighed ? (t.weight_unit || 'lb') : null,
         pack_size: weighed ? (t.pack_size || null) : null,
+        ask_quantity: !weighed && b.ask_quantity ? 1 : 0,
       });
     const itemId = Number(info.lastInsertRowid);
     const office = officeFor(req, true);
@@ -861,13 +862,15 @@ function changeWeightUnit(before, after, packSent, userId) {
 }
 
 const updateItem = db.transaction((id, b, office, tracking, userId) => {
-  const fields = ['barcode', 'name', 'brand', 'category_id', 'unit_id', 'image_url', 'notes', 'active'];
+  const fields = ['barcode', 'name', 'brand', 'category_id', 'unit_id', 'image_url', 'notes', 'active', 'ask_quantity'];
   const perOffice = ['low_stock_threshold', 'location_id'];
   const before = db.prepare('SELECT * FROM items WHERE id = ?').get(id);
   tracking = tracking || {};
   const after = { ...before, ...tracking };
   if ('unit_id' in b) after.unit_id = b.unit_id;
   if (after.track_by === 'weight' && !after.weight_unit) { after.weight_unit = 'lb'; tracking.weight_unit = 'lb'; }
+  // "Ask how many at the kiosk" is a yes/no for counted items (weighed items always ask).
+  if ('ask_quantity' in b) b = { ...b, ask_quantity: b.ask_quantity && after.track_by !== 'weight' ? 1 : 0 };
   // Thresholds follow the item's (new) tracking: hundredths for weight, whole for count.
   if ('low_stock_threshold' in b) {
     const n = Math.max(0, Number(b.low_stock_threshold) || 0);

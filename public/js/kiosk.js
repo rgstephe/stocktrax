@@ -137,11 +137,14 @@ async function scanItem(code) {
 // Take or return one scanned (or found) item.
 async function recordItem(item) {
   if (!currentUser) return;
-  // Weighed items (e.g. bait by the pound): ask how much. Counted items are 1 per scan.
+  // Weighed items (e.g. bait by the pound): ask how much. Counted items marked
+  // "Ask how many" (glue boards, bait stations): ask for a whole number.
+  // Every other counted item is 1 per scan.
   let amount = 1;
   const weighed = item.track_by === 'weight';
-  if (weighed) {
-    amount = await askWeight(item);
+  const asksCount = !weighed && !!item.ask_quantity;
+  if (weighed || asksCount) {
+    amount = await askAmount(item, asksCount);
     if (amount == null || !currentUser) return;
   }
   try {
@@ -154,16 +157,18 @@ async function recordItem(item) {
     });
     addSessionRow(item, mode, result, amount);
     toast((mode === 'checkout' ? 'Took ' : 'Returned ') +
-      (weighed ? fmtNum(amount) + ' ' + unitOf(item) + ' of ' : '') + item.name);
+      (weighed ? fmtNum(amount) + ' ' + unitOf(item) + ' of ' : asksCount ? amount + ' × ' : '') + item.name);
   } catch (err) {
     if (checkUnpaired(err)) return;
     toast(err.message, true);
   }
 }
 
-// ---- weight entry ---------------------------------------------------------
-// Shown when a scanned item is tracked by weight. The tech weighs it on the
-// stock-room scale and types the amount. If the barcode scanner fires while
+// ---- amount entry (weight or count) ------------------------------------------
+// Shown when a scanned item is tracked by weight (the tech weighs it on the
+// stock-room scale and types the amount) or is a counted item set to "Ask how
+// many at the kiosk" (the tech types a whole number; 1 is filled in, so Enter
+// alone takes one). If the barcode scanner fires while
 // this box is open, the burst of keys is recognized and treated as a new scan
 // instead of being recorded as a (huge) weight.
 const weighBox = document.getElementById('weighBox');
@@ -175,31 +180,40 @@ let weighState = null;
 function unitOf(item) { return item.weight_unit || 'lb'; }
 function fmtNum(n) { return (Math.round((Number(n) + Number.EPSILON) * 100) / 100).toLocaleString(undefined, { maximumFractionDigits: 2 }); }
 
-function askWeight(item) {
+function askAmount(item, counted) {
   return new Promise((resolve) => {
-    const unit = unitOf(item);
+    const unit = counted ? (item.unit || '') : unitOf(item);
     document.getElementById('weighItem').textContent = item.name;
-    document.getElementById('weighQ').textContent =
-      mode === 'checkout' ? 'How many ' + unit + ' are you taking?' : 'How many ' + unit + ' are you returning?';
+    const verb = mode === 'checkout' ? 'taking' : 'returning';
+    document.getElementById('weighQ').textContent = counted
+      ? 'How many are you ' + verb + '?'
+      : 'How many ' + unit + ' are you ' + verb + '?';
+    document.getElementById('weighHint').textContent = counted
+      ? 'Type the number, then press Enter.'
+      : 'Weigh it on the scale, then type the amount.';
     document.getElementById('weighUnit').textContent = unit;
-    document.getElementById('weighOnHand').textContent = 'On hand: ' + fmtNum(item.quantity) + ' ' + unit +
+    weighInput.setAttribute('inputmode', counted ? 'numeric' : 'decimal');
+    weighInput.setAttribute('aria-label', counted ? 'Quantity' : 'Weight');
+    document.getElementById('weighOnHand').textContent = 'On hand: ' + fmtNum(item.quantity) + (unit ? ' ' + unit : '') +
       (item.location ? ' · ' + item.location : '');
     const img = document.getElementById('weighImg');
     if (item.image_url) { img.src = item.image_url; img.hidden = false; } else { img.removeAttribute('src'); img.hidden = true; }
     weighErr.textContent = '';
-    weighInput.value = '';
-    weighState = { resolve, item, unit, mode, timer: null, burstStart: 0, burstLen: 0, lastKey: 0 };
+    weighInput.value = counted ? '1' : '';
+    weighState = { resolve, item, unit, mode, counted, timer: null, burstStart: 0, burstLen: 0, lastKey: 0 };
     weighBox.hidden = false;
-    clearTimeout(idleTimer); // don't sign the tech out while they weigh
+    clearTimeout(idleTimer); // don't sign the tech out while they weigh or count
     armWeighTimeout();
     weighInput.focus();
-    setTimeout(() => { if (weighState) weighInput.focus(); }, 0);
+    weighInput.select(); // typing replaces the 1
+    setTimeout(() => { if (weighState) { weighInput.focus(); weighInput.select(); } }, 0);
   });
 }
 function armWeighTimeout() {
   if (!weighState) return;
   clearTimeout(weighState.timer);
-  weighState.timer = setTimeout(() => { closeWeigh(null); toast('Weight entry timed out', true); }, WEIGH_TIMEOUT_MS);
+  const what = weighState.counted ? 'Quantity' : 'Weight';
+  weighState.timer = setTimeout(() => { closeWeigh(null); toast(what + ' entry timed out', true); }, WEIGH_TIMEOUT_MS);
 }
 function closeWeigh(result) {
   if (!weighState) return;
@@ -213,8 +227,23 @@ function closeWeigh(result) {
 }
 function submitWeigh() {
   if (!weighState) return;
-  const { item, unit } = weighState;
+  const { item, unit, counted } = weighState;
   const raw = weighInput.value.trim().replace(',', '.');
+  if (counted) {
+    const n = Number(raw);
+    if (!/^\d+$/.test(raw) || n <= 0) {
+      weighErr.textContent = 'Type a whole number, like 6';
+      weighInput.select();
+      return;
+    }
+    if (weighState.mode === 'checkout' && n > Number(item.quantity || 0)) {
+      weighErr.textContent = 'Only ' + fmtNum(item.quantity) + ' on hand. Check the count or see an admin.';
+      weighInput.select();
+      return;
+    }
+    closeWeigh(n);
+    return;
+  }
   const n = Math.round((Number(raw) + Number.EPSILON) * 100) / 100;
   if (!raw || !Number.isFinite(Number(raw)) || n <= 0) {
     weighErr.textContent = 'Type the weight as a number, like 2.5';
@@ -240,7 +269,10 @@ weighInput.addEventListener('keydown', (e) => {
     const s = weighState;
     // The whole box was filled by one fast burst of keys: that's the scanner.
     const scanned = v.length >= 4 && s.burstLen === v.length && now - s.burstStart < 30 * v.length + 80;
-    if (scanned || /[^0-9.,\s]/.test(v)) {
+    // Nobody takes 100,000 glue boards: a long run of digits in the "how many"
+    // box is a barcode (e.g. a UPC) from a slower scanner.
+    const looksLikeCode = s.counted && /^\d{6,}$/.test(v);
+    if (scanned || looksLikeCode || /[^0-9.,\s]/.test(v)) {
       closeWeigh(null);
       setTimeout(() => handleScan(v), 0);
       return;

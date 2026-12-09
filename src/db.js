@@ -63,6 +63,8 @@ ensureColumn('items', 'location_id', 'INTEGER'); // stock room/area; locations t
 ensureColumn('items', 'track_by', "TEXT NOT NULL DEFAULT 'count'");
 ensureColumn('items', 'weight_unit', 'TEXT');
 ensureColumn('items', 'pack_size', 'REAL');
+// v0.9.1: counted items can ask "how many?" at the kiosk (glue boards, bait stations).
+ensureColumn('items', 'ask_quantity', 'INTEGER NOT NULL DEFAULT 0');
 db.exec(`CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL,

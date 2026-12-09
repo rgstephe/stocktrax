@@ -2,6 +2,19 @@
 
 All notable changes to Allokis (formerly StockTrax), newest first.
 
+## 0.9.1: Type how many at the kiosk
+- **New: "Ask how many at the kiosk"** for counted items like glue boards and
+  rat or mouse bait stations. Tick it on the item (Items > Edit, or when you
+  receive a new item). At the kiosk the tech scans once, types the number and
+  presses Enter. The box starts at 1, so Enter alone takes one. Works for
+  Take and Return, won't let a tech take more than is on hand, and the whole
+  amount is one line in the log (Undo puts all of it back).
+- If the scanner fires while the "how many" box is open, it counts as a new
+  scan, not as a quantity.
+- Items set to ask show an "asks qty" tag on the Items tab.
+- **Automatic upgrade:** the new setting is added on first start. Every
+  existing item stays 1 per scan until you tick the box.
+
 ## 0.9.0: Undo, find by name, stock counts, office managers, paired kiosks
 - **New: Undo at the kiosk.** Every line in a tech's session has an **Undo**
   button for a double scan or the wrong item. The stock goes back, the scan
