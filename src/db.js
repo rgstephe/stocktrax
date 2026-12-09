@@ -65,6 +65,10 @@ ensureColumn('items', 'weight_unit', 'TEXT');
 ensureColumn('items', 'pack_size', 'REAL');
 // v0.9.1: counted items can ask "how many?" at the kiosk (glue boards, bait stations).
 ensureColumn('items', 'ask_quantity', 'INTEGER NOT NULL DEFAULT 0');
+// v0.9.2: counted items can come in packages (a box of 72 glue boards):
+// receive by the box, take by the each.
+ensureColumn('items', 'per_pack', 'INTEGER');
+ensureColumn('items', 'pack_unit_id', 'INTEGER');
 db.exec(`CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL,

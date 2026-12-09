@@ -139,7 +139,18 @@ function amt(i, n) { return isWeighed(i) ? fmtNum(n) + ' ' + wUnit(i) : fmtNum(n
 function amtUnit(i, n) { return isWeighed(i) ? amt(i, n) : fmtNum(n) + (i && i.unit ? ' ' + i.unit : ''); }
 // "about 2.3 pail" for weighed items with a package size.
 function packHint(i, n) {
-  if (!isWeighed(i) || !i.pack_size || !(n > 0)) return '';
+  if (!(n > 0)) return '';
+  if (!isWeighed(i)) {
+    // counted items that come in packages: "3 box + 6"
+    const per = Number(i && i.per_pack) || 0;
+    if (per < 2) return '';
+    const full = Math.floor(n / per);
+    const rest = n - full * per;
+    const pkg = i.pack_unit || 'pkg';
+    if (!full) return '';
+    return fmtNum(full) + ' ' + pkg + (rest ? ' + ' + fmtNum(rest) : '');
+  }
+  if (!i.pack_size) return '';
   return 'about ' + fmtNum(Math.round((n / i.pack_size) * 10) / 10) + ' ' + (i.unit || 'pkg');
 }
 function weightUnitOptions(sel) {
@@ -179,7 +190,7 @@ async function loadDashboard() {
   const showOffice = viewingAll();
   document.getElementById('lowTable').innerHTML = d.lowStock.length
     ? table((showOffice ? ['Office'] : []).concat(['Item', 'Category', 'Room', 'On hand', 'Threshold']),
-        d.lowStock.map((i) => `<tr class="is-low">${showOffice ? `<td>${escapeHtml(i.office)}</td>` : ''}<td>${escapeHtml(i.name)}</td><td>${escapeHtml(i.category || '')}</td><td>${escapeHtml(i.location || '')}</td><td class="num">${amt(i, i.quantity)}</td><td class="num">${amt(i, i.low_stock_threshold)}</td></tr>`))
+        d.lowStock.map((i) => `<tr class="is-low">${showOffice ? `<td>${escapeHtml(i.office)}</td>` : ''}<td>${escapeHtml(i.name)}</td><td>${escapeHtml(i.category || '')}</td><td>${escapeHtml(i.location || '')}</td><td class="num">${amt(i, i.quantity)}${packHint(i, i.quantity) ? `<span class="stock-break">${escapeHtml(packHint(i, i.quantity))}</span>` : ''}</td><td class="num">${amt(i, i.low_stock_threshold)}</td></tr>`))
     : '<div class="empty">Everything is above its threshold. 👍</div>';
   document.getElementById('printLow').disabled = !d.lowStock.length;
 
@@ -199,6 +210,7 @@ async function loadReceive() {
   await ensureTaxonomy();
   document.getElementById('rcvCategory').innerHTML = optionList(categories);
   document.getElementById('rcvUnit').innerHTML = optionList(units);
+  document.getElementById('rcvPackUnit').innerHTML = optionList(units);
   if (multi) document.getElementById('rcvOffice').innerHTML = officeOptions(workOffice());
   document.getElementById('rcvLocation').innerHTML = optionList(locationsFor(rcvOffice()));
   document.getElementById('rcvForm').style.display = 'none';
@@ -220,9 +232,11 @@ function rcvSetTracking(item) {
   document.getElementById('rcvWeightUnit').value = known ? wUnit(item) : 'lb';
   document.getElementById('rcvPackSize').value = known && item.pack_size ? item.pack_size : '';
   document.getElementById('rcvAskQty').checked = known && !!item.ask_quantity;
-  ['rcvTrack', 'rcvWeightUnit', 'rcvPackSize'].forEach((id) => { document.getElementById(id).disabled = known; });
+  document.getElementById('rcvPackUnit').value = known && item.per_pack ? (item.pack_unit_id || '') : '';
+  document.getElementById('rcvPerPack').value = known && item.per_pack ? item.per_pack : '';
+  ['rcvTrack', 'rcvWeightUnit', 'rcvPackSize', 'rcvPackUnit', 'rcvPerPack'].forEach((id) => { document.getElementById(id).disabled = known; });
   const hint = document.getElementById('rcvTrackHint');
-  hint.textContent = known ? 'To change how this item is tracked, use Edit on the Items tab.' : '';
+  hint.textContent = known ? 'To change how this item is tracked or packaged, use Edit on the Items tab.' : '';
   hint.style.display = known ? '' : 'none';
   document.getElementById('rcvQtyIn').dataset.pick = '';
   rcvSync();
@@ -234,12 +248,23 @@ function rcvTrackState() {
     unit: document.getElementById('rcvWeightUnit').value || 'lb',
     pack: round2(Number(document.getElementById('rcvPackSize').value) || 0),
     pkgName: pkgSel.value ? pkgSel.options[pkgSel.selectedIndex].text : 'package',
+    // counted items in packages (a box of 72): what one package holds
+    perPack: Math.floor(Number(document.getElementById('rcvPerPack').value) || 0),
+    cPkgName: rcvPackName(),
+    eachName: pkgSel.value ? pkgSel.options[pkgSel.selectedIndex].text : 'each',
   };
 }
+function rcvPackName() {
+  const sel = document.getElementById('rcvPackUnit');
+  return sel.value ? sel.options[sel.selectedIndex].text : 'package';
+}
+// true when a counted item is received by the package (box) rather than each
+function rcvCountPacks(s) { return !s.weight && s.perPack >= 2; }
 // true when the quantity box is in packages (pails) rather than weight
 function rcvByPackage() {
   const s = rcvTrackState();
-  return s.weight && s.pack > 0 && document.getElementById('rcvQtyIn').value === 'pkg';
+  const packs = (s.weight && s.pack > 0) || rcvCountPacks(s);
+  return packs && document.getElementById('rcvQtyIn').value === 'pkg';
 }
 function rcvSync() {
   const s = rcvTrackState();
@@ -249,8 +274,14 @@ function rcvSync() {
     'Weight per ' + (s.pkgName === 'package' ? 'package' : s.pkgName) + ' (' + s.unit + ')';
   const qin = document.getElementById('rcvQtyIn');
   const pick = qin.dataset.pick || 'pkg';
+  document.getElementById('rcvPerPackLabel').textContent =
+    'How many ' + (s.eachName === 'each' ? '' : s.eachName + ' ') + 'in each ' + (s.cPkgName === 'package' ? 'package' : s.cPkgName);
   if (s.weight && s.pack > 0) {
     qin.innerHTML = `<option value="pkg">${escapeHtml(s.pkgName)}(s)</option><option value="wt">${escapeHtml(s.unit)}</option>`;
+    qin.value = pick;
+    qin.style.display = '';
+  } else if (rcvCountPacks(s)) {
+    qin.innerHTML = `<option value="pkg">${escapeHtml(s.cPkgName)}</option><option value="wt">${escapeHtml(s.eachName)}</option>`;
     qin.value = pick;
     qin.style.display = '';
   } else {
@@ -270,18 +301,21 @@ function rcvSync() {
 // What gets recorded: packages x weight per package, or the weight typed.
 function rcvAmount() {
   const n = Number(document.getElementById('rcvQty').value) || 0;
-  if (!rcvTrackState().weight) return n;
-  return round2(rcvByPackage() ? n * rcvTrackState().pack : n);
+  const s = rcvTrackState();
+  if (!s.weight) return rcvByPackage() ? n * s.perPack : n;
+  return round2(rcvByPackage() ? n * s.pack : n);
 }
 function rcvCalc() {
   const s = rcvTrackState();
   const n = Number(document.getElementById('rcvQty').value) || 0;
-  document.getElementById('rcvQtyCalc').textContent = rcvByPackage() && n > 0 ? '= ' + fmtNum(rcvAmount()) + ' ' + s.unit : '';
+  document.getElementById('rcvQtyCalc').textContent = rcvByPackage() && n > 0
+    ? '= ' + fmtNum(rcvAmount()) + ' ' + (s.weight ? s.unit : s.eachName) : '';
 }
-['rcvTrack', 'rcvWeightUnit', 'rcvPackSize', 'rcvUnit'].forEach((id) => {
+['rcvTrack', 'rcvWeightUnit', 'rcvPackSize', 'rcvUnit', 'rcvPackUnit'].forEach((id) => {
   document.getElementById(id).addEventListener('change', rcvSync);
 });
 document.getElementById('rcvPackSize').addEventListener('input', rcvSync);
+document.getElementById('rcvPerPack').addEventListener('input', rcvSync);
 document.getElementById('rcvQtyIn').addEventListener('change', (e) => { e.target.dataset.pick = e.target.value; rcvSync(); });
 document.getElementById('rcvQty').addEventListener('input', rcvCalc);
 
@@ -348,6 +382,9 @@ document.getElementById('rcvSave').addEventListener('click', async () => {
   const s = rcvTrackState();
   const tracked = { track_by: s.weight ? 'weight' : 'count', weight_unit: s.unit, unit: s.pkgName };
   const qty = rcvAmount();
+  if (!s.weight && document.getElementById('rcvPerPack').value !== '' && !pendingItem && !(s.perPack >= 2)) {
+    return toast('How many in each package must be 2 or more (or leave it blank)', true);
+  }
   if (s.weight ? !(qty > 0) : !(Number.isInteger(qty) && qty > 0)) {
     return toast(s.weight ? 'Enter how much was received' : 'Enter a whole number of 1 or more', true);
   }
@@ -383,6 +420,8 @@ document.getElementById('rcvSave').addEventListener('click', async () => {
         weight_unit: s.weight ? s.unit : null,
         pack_size: s.weight && s.pack > 0 ? s.pack : null,
         ask_quantity: !s.weight && document.getElementById('rcvAskQty').checked,
+        per_pack: rcvCountPacks(s) ? s.perPack : null,
+        pack_unit_id: rcvCountPacks(s) ? numOrNull('rcvPackUnit') : null,
       });
       itemId = item.id;
     }
@@ -535,6 +574,8 @@ async function editItem(id) {
           <option value="weight"${isWeighed(i) ? ' selected' : ''}>Weight</option></select></div>
         <div class="field weigh-only"><label>Weight unit</label><select id="edWeightUnit">${weightUnitOptions(wUnit(i))}</select></div>
         <div class="field mono weigh-only"><label id="edPackLabel">Weight per package</label><input id="edPackSize" type="number" min="0" step="0.01" value="${i.pack_size || ''}" placeholder="e.g. 16"></div></div>
+      <div class="row count-only"><div class="field"><label>Comes in a (optional)</label><select id="edPackUnit">${optionList(units, i.per_pack ? i.pack_unit_id : '')}</select></div>
+        <div class="field mono"><label id="edPerPackLabel">How many in each</label><input id="edPerPack" type="number" min="2" step="1" value="${i.per_pack || ''}" placeholder="e.g. 72"></div></div>
       <label class="check-row count-only" style="margin:0 0 12px;"><input type="checkbox" id="edAskQty"${i.ask_quantity ? ' checked' : ''}> <span>Ask how many at the kiosk <small>(techs scan once and type the number instead of scanning each one)</small></span></label>
       <div class="convert-box" id="edConvert" style="display:none;">
         <label class="check-row"><input type="checkbox" id="edConvertChk" checked> <span id="edConvertText"></span></label>
@@ -569,6 +610,9 @@ async function editItem(id) {
     const pkg = pkgSel.value ? pkgSel.options[pkgSel.selectedIndex].text : 'package';
     document.getElementById('edTrackWrap').classList.toggle('tracking-weight', weight);
     document.getElementById('edUnitLabel').textContent = weight ? 'Package (pail, bag, jug…)' : 'Unit';
+    const pu = document.getElementById('edPackUnit');
+    document.getElementById('edPerPackLabel').textContent = 'How many ' + (pkg === 'package' || pkg === 'each' ? '' : pkg + ' ') +
+      'in each ' + (pu.value ? pu.options[pu.selectedIndex].text : 'package');
     document.getElementById('edPackLabel').textContent = 'Weight per ' + pkg + ' (' + unit + ')';
     document.getElementById('edThresholdLabel').textContent = 'Low-stock alert at' + (weight ? ' (' + unit + ')' : '');
     document.getElementById('edThreshold').step = weight ? '0.01' : '1';
@@ -616,7 +660,7 @@ async function editItem(id) {
     prevUnit = e.target.value;
     edSync();
   });
-  ['edTrack', 'edUnit', 'edConvertChk'].forEach((id) => document.getElementById(id).addEventListener('change', edSync));
+  ['edTrack', 'edUnit', 'edConvertChk', 'edPackUnit'].forEach((id) => document.getElementById(id).addEventListener('change', edSync));
   document.getElementById('edPackSize').addEventListener('input', edSync);
   edSync();
 }
@@ -627,6 +671,11 @@ async function saveEdit(id) {
   const switching = weight !== isWeighed(i);
   const convert = switching && document.getElementById('edConvertChk').checked;
   if (document.getElementById('edPackSize').value !== '' && !(pack > 0)) return toast('Weight per package must be more than 0', true);
+  const perRaw = document.getElementById('edPerPack').value.trim();
+  const perPack = Number(perRaw);
+  if (!weight && perRaw !== '' && perPack !== 1 && !(Number.isInteger(perPack) && perPack >= 2)) {
+    return toast('How many in each package must be a whole number, 2 or more (or leave it blank)', true);
+  }
   try {
     await api.patch('/api/items/' + id, {
       track_by: weight ? 'weight' : 'count',
@@ -634,6 +683,10 @@ async function saveEdit(id) {
       pack_size: pack > 0 ? pack : null,
       convert_stock: convert,
       ask_quantity: !weight && document.getElementById('edAskQty').checked,
+      ...(weight ? {} : {
+        per_pack: perRaw === '' ? null : perPack,
+        pack_unit_id: perRaw === '' || perPack === 1 ? null : numOrNull('edPackUnit'),
+      }),
       office_id: multi ? Number(document.getElementById('edOffice').value) : undefined,
       name: document.getElementById('edName').value.trim(),
       brand: document.getElementById('edBrand').value.trim() || null,
@@ -842,7 +895,7 @@ function printLowStock() {
       <td><b>${escapeHtml(r.name)}</b>${r.brand ? `<br><small>${escapeHtml(r.brand)}</small>` : ''}</td>
       <td class="mono">${escapeHtml(r.barcode || '')}</td>
       <td>${escapeHtml(r.location || '')}</td>
-      <td class="num">${escapeHtml(amtUnit(r, r.quantity))}</td>
+      <td class="num">${escapeHtml(amtUnit(r, r.quantity))}${packHint(r, r.quantity) ? `<br><small>${escapeHtml(packHint(r, r.quantity))}</small>` : ''}</td>
       <td class="num">${escapeHtml(amt(r, r.low_stock_threshold))}</td>
       <td class="box"></td><td class="box"></td>
     </tr>`).join('')}</tbody></table>`;

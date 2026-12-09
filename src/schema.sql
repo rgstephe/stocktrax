@@ -98,6 +98,10 @@ CREATE TABLE IF NOT EXISTS items (
   -- 1 = counted item where the kiosk asks "how many?" after the scan
   -- (glue boards, bait stations) instead of taking 1 per scan.
   ask_quantity        INTEGER NOT NULL DEFAULT 0,
+  -- Counted items that come in packages: per_pack units (unit_id, e.g. each)
+  -- in one package (pack_unit_id, e.g. box). Receiving can then be by the box.
+  per_pack            INTEGER,
+  pack_unit_id        INTEGER REFERENCES units(id) ON DELETE SET NULL,
   active              INTEGER NOT NULL DEFAULT 1,
   created_at          TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at          TEXT NOT NULL DEFAULT (datetime('now'))

@@ -92,6 +92,12 @@
               <input id="rcvPackSize" type="number" min="0" step="0.01" placeholder="e.g. 16" />
             </div>
           </div>
+          <div class="row count-only">
+            <div class="field"><label for="rcvPackUnit">Comes in a (optional)</label><select id="rcvPackUnit"></select></div>
+            <div class="field mono"><label for="rcvPerPack" id="rcvPerPackLabel">How many in each</label>
+              <input id="rcvPerPack" type="number" min="2" step="1" placeholder="e.g. 72" />
+            </div>
+          </div>
           <label class="check-row count-only" style="margin:0 0 14px;"><input type="checkbox" id="rcvAskQty" /> <span>Ask how many at the kiosk <small>(techs scan once and type the number, for things like glue boards or bait stations)</small></span></label>
           <p class="field-hint" id="rcvTrackHint" style="display:none;"></p>
           <div class="row">

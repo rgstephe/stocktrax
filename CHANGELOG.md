@@ -2,6 +2,17 @@
 
 All notable changes to Allokis (formerly StockTrax), newest first.
 
+## 0.9.2: Receive by the box, take by the each
+- **New: packages for counted items.** On an item (Items > Edit, or Receive
+  Stock for a new item) set what it comes in and how many are in each, like
+  a box of 72 glue boards. On Receive Stock, scanning that item defaults to
+  **1 box** and records 72. You can switch the amount to single units for a
+  partial box. Techs still take single boards at the kiosk.
+- On-hand amounts for these items also show in packages ("3 box + 6") on the
+  Items tab, the dashboard's low-stock list and the printed reorder list.
+- **Automatic upgrade:** the new settings are added on first start. Nothing
+  changes for existing items until you set a package.
+
 ## 0.9.1: Type how many at the kiosk
 - **New: "Ask how many at the kiosk"** for counted items like glue boards and
   rat or mouse bait stations. Tick it on the item (Items > Edit, or when you

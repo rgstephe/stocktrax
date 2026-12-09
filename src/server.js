@@ -207,6 +207,31 @@ function cleanTracking(b) {
   return out;
 }
 
+// Package settings for counted items (only the keys that were sent): how many
+// units are in one package, and what the package is called (a unit, e.g. box).
+// Blank or 1 clears it.
+const MAX_PER_PACK = 100000;
+function cleanPacking(b) {
+  const out = {};
+  if ('per_pack' in b) {
+    if (b.per_pack == null || b.per_pack === '' || Number(b.per_pack) === 1) out.per_pack = null;
+    else {
+      const n = Number(b.per_pack);
+      if (!Number.isInteger(n) || n < 2 || n > MAX_PER_PACK) throw new Error('How many in each package must be a whole number, 2 or more');
+      out.per_pack = n;
+    }
+  }
+  if ('pack_unit_id' in b) {
+    if (b.pack_unit_id == null || b.pack_unit_id === '') out.pack_unit_id = null;
+    else {
+      const id = Number(b.pack_unit_id);
+      if (!db.prepare('SELECT 1 FROM units WHERE id = ?').get(id)) throw new Error('Unknown package type');
+      out.pack_unit_id = id;
+    }
+  }
+  return out;
+}
+
 const applyMovement = db.transaction((itemId, userId, type, quantity, note, officeId) => {
   const item = db.prepare('SELECT * FROM items WHERE id = ?').get(itemId);
   if (!item) throw new Error('Item not found');
@@ -242,21 +267,23 @@ function itemSelect(officeId) {
       sql: `SELECT i.*, COALESCE(s.quantity, 0) AS quantity,
                    COALESCE(s.low_stock_threshold, i.low_stock_threshold) AS low_stock_threshold,
                    s.location_id AS location_id, i.quantity AS total_quantity,
-                   c.name AS category, u.name AS unit, l.name AS location
+                   c.name AS category, u.name AS unit, l.name AS location, pu.name AS pack_unit
             FROM items i
             LEFT JOIN item_stock s ON s.item_id = i.id AND s.office_id = @office
             LEFT JOIN categories c ON c.id = i.category_id
             LEFT JOIN units u ON u.id = i.unit_id
+            LEFT JOIN units pu ON pu.id = i.pack_unit_id
             LEFT JOIN locations l ON l.id = s.location_id`,
       params: { office: officeId },
     };
   }
   return {
     sql: `SELECT i.*, c.name AS category, u.name AS unit, NULL AS location,
-                 i.quantity AS total_quantity
+                 i.quantity AS total_quantity, pu.name AS pack_unit
           FROM items i
           LEFT JOIN categories c ON c.id = i.category_id
-          LEFT JOIN units u ON u.id = i.unit_id`,
+          LEFT JOIN units u ON u.id = i.unit_id
+          LEFT JOIN units pu ON pu.id = i.pack_unit_id`,
     params: {},
   };
 }
@@ -757,8 +784,8 @@ app.get('/api/items/next-barcode', (req, res) => {
 app.post('/api/items', (req, res) => {
   const b = req.body || {};
   if (!b.name) return res.status(400).json({ error: 'Name is required' });
-  let t;
-  try { t = cleanTracking(b); } catch (e) { return res.status(400).json({ error: e.message }); }
+  let t, pk;
+  try { t = cleanTracking(b); pk = cleanPacking(b); } catch (e) { return res.status(400).json({ error: e.message }); }
   const track_by = t.track_by || 'count';
   const weighed = track_by === 'weight';
   const tidy = (v) => (weighed ? round2(Number(v) || 0) : Math.round(Number(v) || 0));
@@ -768,9 +795,9 @@ app.post('/api/items', (req, res) => {
     const info = db
       .prepare(
         `INSERT INTO items (barcode, name, brand, category_id, unit_id, location_id, image_url, quantity, low_stock_threshold, notes,
-                            track_by, weight_unit, pack_size, ask_quantity)
+                            track_by, weight_unit, pack_size, ask_quantity, per_pack, pack_unit_id)
          VALUES (@barcode, @name, @brand, @category_id, @unit_id, @location_id, @image_url, @quantity, @low_stock_threshold, @notes,
-                 @track_by, @weight_unit, @pack_size, @ask_quantity)`
+                 @track_by, @weight_unit, @pack_size, @ask_quantity, @per_pack, @pack_unit_id)`
       )
       .run({
         barcode: b.barcode || null,
@@ -787,6 +814,8 @@ app.post('/api/items', (req, res) => {
         weight_unit: weighed ? (t.weight_unit || 'lb') : null,
         pack_size: weighed ? (t.pack_size || null) : null,
         ask_quantity: !weighed && b.ask_quantity ? 1 : 0,
+        per_pack: !weighed ? (pk.per_pack || null) : null,
+        pack_unit_id: !weighed && pk.per_pack ? (pk.pack_unit_id || null) : null,
       });
     const itemId = Number(info.lastInsertRowid);
     const office = officeFor(req, true);
@@ -909,7 +938,7 @@ app.patch('/api/items/:id', (req, res) => {
     return res.status(404).json({ error: 'Item not found' });
   }
   let tracking;
-  try { tracking = cleanTracking(b); } catch (e) { return res.status(400).json({ error: e.message }); }
+  try { tracking = { ...cleanTracking(b), ...cleanPacking(b) }; } catch (e) { return res.status(400).json({ error: e.message }); }
   // per-office fields go to the chosen office (main in single-office mode)
   const office = officeFor(req, false) || (multiOffice() ? null : mainOfficeId());
   try {
@@ -1554,13 +1583,14 @@ function lowStockRows(office) {
   return db
     .prepare(
       `SELECT i.id, i.name, i.brand, i.barcode, i.image_url, c.name AS category, u.name AS unit,
-              i.track_by, i.weight_unit, i.pack_size,
+              i.track_by, i.weight_unit, i.pack_size, i.per_pack, pu.name AS pack_unit,
               s.quantity, s.low_stock_threshold, s.office_id, o.name AS office, l.name AS location
        FROM item_stock s
        JOIN items i ON i.id = s.item_id
        JOIN offices o ON o.id = s.office_id
        LEFT JOIN categories c ON c.id = i.category_id
        LEFT JOIN units u ON u.id = i.unit_id
+       LEFT JOIN units pu ON pu.id = i.pack_unit_id
        LEFT JOIN locations l ON l.id = s.location_id
        WHERE i.active = 1 AND o.active = 1 AND s.low_stock_threshold > 0 AND s.quantity <= s.low_stock_threshold
          ${office ? 'AND s.office_id = @office' : ''}
