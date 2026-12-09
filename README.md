@@ -15,6 +15,30 @@ Ultra Pest Control.
 
 ---
 
+## Screenshots
+
+**The stock-room kiosk.** A tech scans their badge, then scans what they take.
+Every line can be undone.
+
+![Kiosk session](docs/screenshots/kiosk.png)
+
+**"How many?"** Items like glue boards and bait stations ask for a number, so
+techs scan once instead of once per item. Items sold by weight ask for pounds.
+
+![Kiosk asking how many](docs/screenshots/kiosk-how-many.png)
+
+**The admin dashboard.** Low-stock alerts, totals and recent activity.
+
+![Admin dashboard](docs/screenshots/dashboard.png)
+
+**The activity log.** Every movement: who, what, when.
+
+![Activity log](docs/screenshots/activity-log.png)
+
+*Screenshots use sample data.*
+
+---
+
 ## What it does
 
 - **Receive stock by barcode.** Scan a new product and Allokis looks it up in
